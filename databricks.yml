@@ -1,0 +1,81 @@
+# Databricks Asset Bundle — deploy-as-code definition for the NBA matchup
+# predictor pipeline. Deploy with `databricks bundle deploy -t dev` (or `prod`).
+# Docs: https://docs.databricks.com/en/dev-tools/bundles/index.html
+
+bundle:
+  name: nba-matchup-predictor
+
+variables:
+  catalog:
+    description: Unity Catalog catalog name for this environment
+  node_type_id:
+    description: Smallest instance type available in the workspace region
+    default: m5d.large
+
+targets:
+  dev:
+    mode: development
+    variables:
+      catalog: nba_dev
+    workspace:
+      host: https://<your-workspace-url>
+
+  prod:
+    mode: production
+    variables:
+      catalog: nba_prod
+    workspace:
+      host: https://<your-workspace-url>
+
+resources:
+  jobs:
+    nba_pipeline_job:
+      name: nba-matchup-predictor-pipeline
+      # Job cluster only — spins up per run, autoterminates immediately after.
+      # Never define an all-purpose/interactive cluster here.
+      job_clusters:
+        - job_cluster_key: pipeline_cluster
+          new_cluster:
+            spark_version: 15.4.x-scala2.12
+            node_type_id: ${var.node_type_id}
+            num_workers: 0            # single-node
+            autotermination_minutes: 10
+            data_security_mode: SINGLE_USER
+
+      tasks:
+        - task_key: ingest_all_teams
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/ingestion/run_ingest.py
+          libraries:
+            - pypi:
+                package: nba_api
+
+        - task_key: build_silver
+          depends_on:
+            - task_key: ingest_all_teams
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/transform/build_silver.py
+
+        - task_key: build_gold_features
+          depends_on:
+            - task_key: build_silver
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/features/build_gold.py
+
+        - task_key: train_or_score
+          depends_on:
+            - task_key: build_gold_features
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/modeling/train_or_score.py
+
+      schedule:
+        quartz_cron_expression: "0 0 9 * * ?"   # daily, 9am UTC
+        timezone_id: UTC
+
+      email_notifications:
+        on_failure:
+          - <your-email>@example.com

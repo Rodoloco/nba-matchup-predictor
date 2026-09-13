@@ -1,0 +1,15 @@
+# Per-environment Unity Catalog naming. Referenced by databricks.yml
+# and by notebooks/jobs at runtime (read via job task parameters, not
+# hardcoded) so the same code runs unmodified against dev or prod.
+
+dev:
+  catalog: nba_dev
+  bronze_schema: bronze
+  silver_schema: silver
+  gold_schema: gold
+
+prod:
+  catalog: nba_prod
+  bronze_schema: bronze
+  silver_schema: silver
+  gold_schema: gold

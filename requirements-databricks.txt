@@ -1,0 +1,9 @@
+# Libraries not already present in the Databricks ML runtime.
+# Pin versions once the target Databricks Runtime (DBR) version is chosen,
+# to match what ships in that runtime image and avoid conflicts.
+nba_api
+mlflow
+xgboost
+scikit-learn
+pytest
+ruff
