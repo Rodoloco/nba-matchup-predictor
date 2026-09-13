@@ -65,12 +65,22 @@ resources:
           notebook_task:
             notebook_path: ./src/features/build_gold.py
 
-        - task_key: train_or_score
+        - task_key: train_baseline
           depends_on:
             - task_key: build_gold_features
           job_cluster_key: pipeline_cluster
           notebook_task:
-            notebook_path: ./src/modeling/train_or_score.py
+            notebook_path: ./src/modeling/train.py
+
+        - task_key: train_xgboost
+          depends_on:
+            - task_key: build_gold_features
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/modeling/train_xgboost.py
+          libraries:
+            - pypi:
+                package: xgboost
 
       schedule:
         quartz_cron_expression: "0 0 9 * * ?"   # daily, 9am UTC
