@@ -1,0 +1,50 @@
+# Databricks notebook source
+"""Gold build entrypoint -- referenced by jobs/nba_pipeline_job.yml as the
+build_gold_features task. Reads silver.team_game_logs, computes
+matchup_features and matchup_labels (see src/features/engineer.py), and
+upserts into gold Delta tables on each table's natural key.
+
+Runs on a Databricks job cluster (spark and dbutils are provided by the
+runtime); not importable/runnable outside Databricks.
+"""
+
+from delta.tables import DeltaTable
+
+from src.features.engineer import build_matchup_features, build_matchup_labels
+
+
+def _merge(pdf, catalog: str, table: str, keys: list[str]):
+    full_table = f"{catalog}.gold.{table}"
+    spark_df = spark.createDataFrame(pdf)  # noqa: F821 (Databricks-provided)
+
+    if not spark.catalog.tableExists(full_table):  # noqa: F821
+        spark_df.write.format("delta").saveAsTable(full_table)
+        return
+
+    target = DeltaTable.forName(spark, full_table)  # noqa: F821
+    condition = " AND ".join(f"target.{k} = source.{k}" for k in keys)
+    (
+        target.alias("target")
+        .merge(spark_df.alias("source"), condition)
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
+def main():
+    catalog = dbutils.widgets.get("catalog")  # noqa: F821 (Databricks-provided)
+
+    team_game_logs = spark.table(  # noqa: F821
+        f"{catalog}.silver.team_game_logs"
+    ).toPandas()
+
+    features_pdf = build_matchup_features(team_game_logs)
+    _merge(features_pdf, catalog, "matchup_features", ["game_id", "team_id"])
+
+    labels_pdf = build_matchup_labels(team_game_logs)
+    _merge(labels_pdf, catalog, "matchup_labels", ["game_id"])
+
+
+if __name__ == "__main__":
+    main()
