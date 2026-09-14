@@ -1,0 +1,16 @@
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Deliberately narrower than ruff's full default+preview surface: this
+# repo's Databricks entrypoints (run_ingest.py, build_silver.py, etc.)
+# reference spark/dbutils as notebook globals, use lazy imports to keep
+# mlflow/pyspark optional for local pytest, and use broad except in the
+# retry/registry-fallback paths on purpose. Rules that would flag those
+# idioms as errors (S, BLE, DTZ, PLC0415) are left out rather than
+# scattered as `noqa` on every occurrence.
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

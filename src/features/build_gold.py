@@ -11,10 +11,16 @@ runtime); not importable/runnable outside Databricks.
 from delta.tables import DeltaTable
 
 from src.features.engineer import build_matchup_features, build_matchup_labels
+from src.quality.checks import assert_min_row_count, assert_no_nulls, assert_unique_key
 
 
 def _merge(pdf, catalog: str, table: str, keys: list[str]):
     full_table = f"{catalog}.gold.{table}"
+
+    assert_min_row_count(pdf, min_rows=1, table=full_table)
+    assert_no_nulls(pdf, columns=keys, table=full_table)
+    assert_unique_key(pdf, keys=keys, table=full_table)
+
     spark_df = spark.createDataFrame(pdf)  # noqa: F821 (Databricks-provided)
 
     if not spark.catalog.tableExists(full_table):  # noqa: F821

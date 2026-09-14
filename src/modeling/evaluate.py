@@ -13,7 +13,7 @@ from sklearn.metrics import accuracy_score, log_loss
 def naive_home_court_accuracy(y_true: pd.Series) -> float:
     """Accuracy of always predicting the home team wins -- the floor any
     real model must clear to be worth deploying."""
-    return float((y_true == True).mean())
+    return float((y_true).mean())
 
 
 def calibration_table(y_true: pd.Series, y_prob: np.ndarray, n_bins: int = 10) -> pd.DataFrame:

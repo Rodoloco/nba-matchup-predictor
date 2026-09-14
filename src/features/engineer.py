@@ -32,10 +32,7 @@ def _win_streak_before_game(wins: pd.Series) -> pd.Series:
     current = 0
     for w in wins:
         streak_entering.append(current)
-        if w:
-            current = current + 1 if current >= 0 else 1
-        else:
-            current = current - 1 if current <= 0 else -1
+        current = (current + 1 if current >= 0 else 1) if w else current - 1 if current <= 0 else -1
     return pd.Series(streak_entering, index=wins.index, dtype="int64")
 
 
@@ -46,10 +43,7 @@ def compute_current_streak(wins: pd.Series) -> int:
     the per-game history of it."""
     current = 0
     for w in wins:
-        if w:
-            current = current + 1 if current >= 0 else 1
-        else:
-            current = current - 1 if current <= 0 else -1
+        current = (current + 1 if current >= 0 else 1) if w else current - 1 if current <= 0 else -1
     return current
 
 
@@ -91,7 +85,7 @@ def _add_h2h_win_pct(df: pd.DataFrame) -> pd.DataFrame:
     season_start_year = df["season"].str.slice(0, 4).astype(int)
 
     h2h = pd.Series(index=df.index, dtype="float64")
-    for team_id, team_rows in df.groupby("team_id"):
+    for _team_id, team_rows in df.groupby("team_id"):
         for idx, row in team_rows.iterrows():
             window = team_rows[
                 (team_rows["opponent_id"] == row["opponent_id"])
@@ -139,8 +133,9 @@ def compute_elo_ratings(df: pd.DataFrame) -> pd.Series:
     used as a feature for a game is always its value *before* that game
     is played."""
     pre_game_rating, _final_ratings = _elo_walk(df)
+    keys = zip(df["game_id"], df["team_id"], strict=False)
     return pd.Series(
-        [pre_game_rating[(gid, tid)] for gid, tid in zip(df["game_id"], df["team_id"])],
+        [pre_game_rating[key] for key in keys],
         index=df.index,
         dtype="float64",
     )

@@ -22,13 +22,13 @@ def _teams_fixture():
 
 def test_parse_matchup_home():
     is_home, opp = _parse_matchup("SAS vs. LAL")
-    assert is_home == True
+    assert is_home
     assert opp == "LAL"
 
 
 def test_parse_matchup_away():
     is_home, opp = _parse_matchup("SAS @ LAL")
-    assert is_home == False
+    assert not is_home
     assert opp == "LAL"
 
 
@@ -77,14 +77,14 @@ def test_clean_team_game_logs_derives_home_away_and_opp_pts():
     sas_row = out[out["team_id"] == 1610612759].iloc[0]
     lal_row = out[out["team_id"] == 1610612747].iloc[0]
 
-    assert sas_row["is_home"] == True
+    assert sas_row["is_home"]
     assert sas_row["opponent_id"] == 1610612747
     assert sas_row["opp_pts"] == 100
-    assert sas_row["win"] == True
+    assert sas_row["win"]
 
-    assert lal_row["is_home"] == False
+    assert not lal_row["is_home"]
     assert lal_row["opp_pts"] == 110
-    assert lal_row["win"] == False
+    assert not lal_row["win"]
 
 
 def test_clean_team_game_logs_dedupes_on_game_and_team_keeping_latest_ingest():
@@ -110,7 +110,7 @@ def test_clean_team_game_logs_dedupes_on_game_and_team_keeping_latest_ingest():
     assert len(out) == 2
     sas_row = out[out["team_id"] == 1610612759].iloc[0]
     assert sas_row["pts"] == 110
-    assert sas_row["win"] == True
+    assert sas_row["win"]
 
 
 def test_clean_player_game_logs_types_and_dedupes():

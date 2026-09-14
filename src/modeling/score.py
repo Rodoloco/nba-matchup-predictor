@@ -20,10 +20,16 @@ from src.modeling.registry import PRODUCTION_ALIAS
 from src.modeling.state import build_scoring_frame
 from src.modeling.train import prepare_xy
 from src.modeling.train_xgboost import REGISTERED_MODEL_NAME
+from src.quality.checks import assert_min_row_count, assert_no_nulls, assert_unique_key
 
 
-def _upsert(pdf: pd.DataFrame, catalog: str, table: str, keys: list[str]):
+def _upsert(pdf: pd.DataFrame, catalog: str, table: str, keys: list[str], not_null_cols=None):
     full_table = f"{catalog}.{table}"
+
+    assert_min_row_count(pdf, min_rows=1, table=full_table)
+    assert_no_nulls(pdf, columns=not_null_cols or keys, table=full_table)
+    assert_unique_key(pdf, keys=keys, table=full_table)
+
     spark_df = spark.createDataFrame(pdf)  # noqa: F821 (Databricks-provided)
 
     if not spark.catalog.tableExists(full_table):  # noqa: F821
@@ -76,7 +82,13 @@ def main():
             "scored_at": pd.Timestamp.now(),
         }
     )
-    _upsert(predictions, catalog, "gold.predictions", ["game_id"])
+    _upsert(
+        predictions,
+        catalog,
+        "gold.predictions",
+        keys=["game_id"],
+        not_null_cols=["game_id", "home_win_probability"],
+    )
 
 
 if __name__ == "__main__":

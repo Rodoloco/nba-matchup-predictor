@@ -3,7 +3,7 @@
 **Extends:** [GoSpursGo](https://github.com/Rodoloco/GoSpursGo) (existing Spurs-only ETL + Streamlit dashboard)
 **Goal:** League-wide (30-team) data pipeline + ML model that predicts the winner of NBA matchups this season, built on Databricks (AWS), as a portfolio piece and hands-on Databricks learning project.
 **Budget target:** < $100/month
-**Status:** Draft — not yet implemented
+**Status:** Phases 1-7 implemented and tested locally (pandas/sklearn/xgboost against synthetic data); Phase 0 (live Databricks/AWS setup) and a real-data run are still outstanding. See README.md's Status section.
 
 ---
 
@@ -186,16 +186,16 @@ Kept as a **separate repo** from `GoSpursGo` rather than a branch/folder inside 
 
 ## 9. Phased roadmap
 
-| Phase | Deliverable |
-|---|---|
-| 0 | Databricks workspace + Unity Catalog metastore set up on AWS; GitHub repo connected via Databricks Repos; AWS Budget alert configured |
-| 1 | Bronze ingestion job: all 30 teams landing in `bronze.*` (port `pipeline/extract.py`) |
-| 2 | Silver transform job (port `pipeline/transform.py` + `pipeline/load.py` logic to Delta) |
-| 3 | Gold feature + label tables, with leakage test passing in CI |
-| 4 | Baseline logistic regression model, logged to MLflow, beats naive home-court baseline |
-| 5 | XGBoost/LightGBM iteration, best model promoted in Unity Catalog Model Registry |
-| 6 | Batch inference job scoring upcoming matchups; predictions table (optionally surfaced in a small dashboard) |
-| 7 | CI/CD, monitoring/alerting, docs polish for portfolio presentation |
+| Phase | Deliverable | Status |
+|---|---|---|
+| 0 | Databricks workspace + Unity Catalog metastore set up on AWS; GitHub repo connected via Databricks Repos; AWS Budget alert configured | Not started (requires a live AWS/Databricks account) |
+| 1 | Bronze ingestion job: all 30 teams landing in `bronze.*` (port `pipeline/extract.py`) | Done — `src/ingestion/` |
+| 2 | Silver transform job (port `pipeline/transform.py` + `pipeline/load.py` logic to Delta) | Done — `src/transform/` |
+| 3 | Gold feature + label tables, with leakage test passing in CI | Done — `src/features/`, leakage test in `tests/test_features_no_leakage.py` |
+| 4 | Baseline logistic regression model, logged to MLflow, beats naive home-court baseline | Done — `src/modeling/train.py` |
+| 5 | XGBoost/LightGBM iteration, best model promoted in Unity Catalog Model Registry | Done — `src/modeling/train_xgboost.py`, `src/modeling/registry.py` |
+| 6 | Batch inference job scoring upcoming matchups; predictions table (optionally surfaced in a small dashboard) | Done — `src/modeling/score.py`, `src/modeling/state.py` |
+| 7 | CI/CD, monitoring/alerting, docs polish for portfolio presentation | Done — `.github/workflows/ci.yml`, `src/quality/`, task retries in `databricks.yml` |
 
 ---
 

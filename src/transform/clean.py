@@ -106,7 +106,7 @@ def clean_team_game_logs(
         df = df.sort_values("_ingest_date").drop_duplicates(
             subset=["GAME_ID", "TEAM_ID"], keep="last"
         )
-    abbr_to_id = dict(zip(teams["abbreviation"], teams["id"]))
+    abbr_to_id = dict(zip(teams["abbreviation"], teams["id"], strict=False))
 
     parsed = df["MATCHUP"].map(_parse_matchup)
     df["is_home"] = parsed.map(lambda p: p[0])

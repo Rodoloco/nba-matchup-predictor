@@ -1,0 +1,12 @@
+# Local dev / CI dependencies. Databricks ML runtime already provides
+# pandas/numpy/scikit-learn on the job cluster (see requirements-databricks.txt);
+# this file exists so `pytest`/`ruff` work outside Databricks -- a laptop
+# or a GitHub Actions runner with no Databricks runtime underneath it.
+pandas
+numpy
+scikit-learn
+xgboost
+mlflow-skinny
+pyyaml
+pytest
+ruff

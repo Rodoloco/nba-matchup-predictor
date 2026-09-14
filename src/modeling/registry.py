@@ -34,6 +34,7 @@ def promote_model(client, registered_name: str, model_version: str, candidate_me
     except Exception:  # noqa: BLE001, S110 (backend-specific "alias not found" varies by client)
         pass  # no Production alias set yet -- first promotion
 
-    alias = PRODUCTION_ALIAS if pick_better_model(candidate_metrics, incumbent_metrics) else STAGING_ALIAS
+    promote = pick_better_model(candidate_metrics, incumbent_metrics)
+    alias = PRODUCTION_ALIAS if promote else STAGING_ALIAS
     client.set_registered_model_alias(registered_name, alias, model_version)
     return alias
