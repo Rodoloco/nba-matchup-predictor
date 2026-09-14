@@ -1,6 +1,6 @@
 # Databricks notebook source
-"""XGBoost iteration -- referenced by jobs/nba_pipeline_job.yml as the
-train_or_score task's XGBoost branch (PLAN.md section 4, points 3 & 5).
+"""XGBoost iteration -- referenced by databricks.yml's nba_weekly_retrain
+job as the train_xgboost task (PLAN.md section 4, points 3 & 5).
 Gradient-boosted trees are typically the strongest tabular performer for
 this kind of problem; this is what gets promoted to the Unity Catalog
 Model Registry if it beats the current Production alias.
@@ -14,6 +14,7 @@ from xgboost import XGBClassifier
 
 from src.modeling.dataset import build_model_frame, feature_matrix_columns
 from src.modeling.evaluate import evaluate_predictions
+from src.modeling.mlflow_utils import log_delta_table_versions, log_feature_importance
 from src.modeling.registry import promote_model
 from src.modeling.split import time_based_split
 from src.modeling.train import prepare_xy
@@ -35,11 +36,11 @@ def main():
 
     catalog = dbutils.widgets.get("catalog")  # noqa: F821 (Databricks-provided)
     mlflow.set_registry_uri("databricks-uc")
+    features_table = f"{catalog}.gold.matchup_features"
+    labels_table = f"{catalog}.gold.matchup_labels"
 
-    matchup_features = spark.table(  # noqa: F821
-        f"{catalog}.gold.matchup_features"
-    ).toPandas()
-    matchup_labels = spark.table(f"{catalog}.gold.matchup_labels").toPandas()  # noqa: F821
+    matchup_features = spark.table(features_table).toPandas()  # noqa: F821
+    matchup_labels = spark.table(labels_table).toPandas()  # noqa: F821
 
     model_frame = build_model_frame(matchup_features, matchup_labels)
     train_df, val_df, _test_df = time_based_split(model_frame, TEST_SEASON_START_YEAR)
@@ -54,6 +55,7 @@ def main():
         mlflow.log_params(PARAMS)
         mlflow.log_param("train_rows", len(X_train))
         mlflow.log_param("val_rows", len(X_val))
+        log_delta_table_versions(mlflow, spark, [features_table, labels_table])  # noqa: F821
 
         model = XGBClassifier(**PARAMS)
         model.fit(X_train, y_train)
@@ -61,6 +63,8 @@ def main():
         val_prob = model.predict_proba(X_val)[:, 1]
         metrics = evaluate_predictions(y_val, val_prob)
         mlflow.log_metrics(metrics)
+
+        log_feature_importance(mlflow, feature_cols, model.feature_importances_)
 
         mlflow.xgboost.log_model(
             model, artifact_path="model", registered_model_name=registered_name

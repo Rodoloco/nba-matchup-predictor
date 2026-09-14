@@ -1,6 +1,6 @@
 # Databricks notebook source
-"""Batch inference -- referenced by jobs/nba_pipeline_job.yml as the
-score_upcoming_matchups task (PLAN.md section 5 & Phase 6). Loads the
+"""Batch inference -- referenced by databricks.yml's nba_daily_pipeline
+job as the score_upcoming_matchups task (PLAN.md section 5 & Phase 6). Loads the
 current Production model from the Unity Catalog Model Registry, scores
 silver.upcoming_games using each team's current form, and upserts into
 gold.predictions.

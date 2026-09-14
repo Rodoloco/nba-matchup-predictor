@@ -26,22 +26,23 @@ Medallion architecture, orchestrated as a Databricks Workflow (Jobs), all tables
 ```mermaid
 flowchart LR
     subgraph Extract
-        A[nba_api] -->|rate-limited, retry w/ backoff| B[Bronze: raw landing]
+        A[nba_api: box scores] -->|rate-limited, retry w/ backoff| B[Bronze: raw landing]
+        A2[nba_api: scoreboard] -->|rate-limited, retry w/ backoff| B
     end
     subgraph Bronze
-        B[(bronze.teams<br/>bronze.rosters<br/>bronze.team_game_logs<br/>bronze.player_game_logs)]
+        B[(bronze.teams<br/>bronze.rosters<br/>bronze.team_game_logs<br/>bronze.player_game_logs<br/>bronze.upcoming_games)]
     end
     subgraph Silver
-        C[(silver.teams<br/>silver.rosters<br/>silver.team_game_logs<br/>silver.player_game_logs)]
+        C[(silver.teams<br/>silver.rosters<br/>silver.team_game_logs<br/>silver.player_game_logs<br/>silver.upcoming_games)]
     end
     subgraph Gold
         D[(gold.matchup_features)]
         E[(gold.matchup_labels)]
+        J[(gold.predictions)]
     end
     F[MLflow: train + track]
     G[MLflow Model Registry]
     H[Batch inference job]
-    I[Predictions table /<br/>dashboard]
 
     B --> C
     C -->|feature engineering, leakage-safe| D
@@ -50,13 +51,13 @@ flowchart LR
     E --> F
     F --> G
     G --> H
-    D --> H
-    H --> I
+    C -->|current team form, no result yet| H
+    H --> J
 ```
 
-- **Bronze**: raw API responses landed as-is (append-only), one column set per `nba_api` endpoint, minimal transformation. This is the audit trail — if anything downstream is wrong, bronze lets you reprocess without re-hitting the API.
+- **Bronze**: raw API responses landed as-is (append-only), one column set per `nba_api` endpoint, minimal transformation. This is the audit trail — if anything downstream is wrong, bronze lets you reprocess without re-hitting the API. Includes both completed game logs (`leaguegamelog`) and the schedule for not-yet-played games (`scoreboardv2`) — two different endpoints, since a future game has no box score.
 - **Silver**: cleaned, conformed, deduplicated — this is effectively today's `pipeline/transform.py` + `pipeline/load.py` logic, ported to Delta tables. Snake_case columns, typed dates, natural-key dedupe, home/away/opponent parsing — same design decisions the current repo already documents, just applied to all 30 teams instead of one.
-- **Gold**: model-ready feature and label tables (see §4). This is the only layer the ML code touches.
+- **Gold**: model-ready feature and label tables (see §4), plus `predictions` — batch inference's output, scored from `silver.upcoming_games` and each team's current form rather than from `matchup_features` (which only covers completed games). This is the only layer the ML code touches.
 
 ---
 
@@ -70,6 +71,13 @@ flowchart LR
 | `rosters` | player-team-season | `team_id, season, player_id` |
 | `team_game_logs` | one row per team-game | `game_id, team_id` |
 | `player_game_logs` | one row per player-game | `game_id, player_id` |
+| `upcoming_games` | one row per scheduled-but-not-yet-played game | `game_id` |
+
+`upcoming_games` (added in Phase 6) is schedule data pulled separately from
+completed game logs — `nba_api`'s scoreboard endpoint, not `leaguegamelog` —
+since a game that hasn't been played has no box score to land. It feeds
+batch inference (below), not the gold feature/label tables, which only
+ever cover completed games.
 
 No schema change needed here — the existing SQLAlchemy models already describe league-wide entities, they've just only ever been loaded for SAS. Loading all 30 teams is a matter of running `pipeline.run --team <ABBR>` (or a modified loop) for every team, not a schema redesign.
 
@@ -98,6 +106,19 @@ One row per **(game_id, team_id)**, built entirely from information available *b
 | `home_team_id`, `away_team_id` | |
 | `home_win` | 1/0 target |
 
+### Gold: `gold.predictions`
+
+Output of batch inference (Phase 6), one row per scored `upcoming_games`
+row, re-scored daily as a game approaches:
+
+| Field | Description |
+|---|---|
+| `game_id`, `game_date`, `home_team_id`, `away_team_id` | |
+| `home_win_probability` | Model's predicted probability the home team wins |
+| `predicted_home_win` | `home_win_probability >= 0.5` |
+| `model_uri` | Which registered model/alias produced this prediction |
+| `scored_at` | Timestamp of this scoring run |
+
 **Leakage rule (non-negotiable):** every feature in `matchup_features` must be computable using only games strictly before `game_date`. No feature may be derived from full-season aggregates that include the target game, and no post-game box score stats (the actual game's points/rebounds/etc.) may leak into its own row's features. This is the single most common way sports-prediction side projects quietly cheat and get inflated accuracy — worth a unit test (see §7) that asserts this at build time, not just a design note.
 
 ---
@@ -106,7 +127,7 @@ One row per **(game_id, team_id)**, built entirely from information available *b
 
 1. **Split strategy**: time-based, not random. Train on seasons N-3..N-1, validate on the first half of season N, test on the second half. Never shuffle games across the season boundary — a model that "predicts" a January game using February data isn't predicting anything.
 2. **Baseline**: logistic regression on the feature set above. Cheap, interpretable, gives you a real accuracy/log-loss floor to beat.
-3. **Iteration**: gradient-boosted trees (XGBoost or LightGBM, both available in Databricks ML runtime) — typically the strongest tabular-data performer for this kind of problem.
+3. **Iteration**: gradient-boosted trees — XGBoost was chosen over LightGBM (`src/modeling/train_xgboost.py`), both available in Databricks ML runtime — typically the strongest tabular-data performer for this kind of problem.
 4. **Tracking**: every training run logged to MLflow (params, metrics, feature importance, the exact Delta table version used — Delta's time travel makes runs reproducible).
 5. **Registry**: best model per season promoted to the Unity Catalog Model Registry (`Staging` → `Production` aliases), not just left in an experiment.
 6. **Evaluation metrics**: accuracy, log-loss, and calibration (a well-calibrated 65% win probability should win ~65% of the time) — report all three, not just accuracy, since NBA home-court base rate (~58-60% historically) is a naive baseline accuracy is easy to beat without the model doing anything useful.
@@ -141,23 +162,28 @@ nba_weekly_retrain (weekly, Sunday 6am UTC):
 nba-matchup-predictor/
 ├── PLAN.md                      # this file
 ├── README.md
-├── databricks.yml                # Databricks Asset Bundle (deploy-as-code)
-├── requirements-databricks.txt
+├── databricks.yml                # Databricks Asset Bundle (deploy-as-code);
+│                                  # defines both job graphs inline (see §5)
+├── pyproject.toml                # ruff config
+├── requirements-databricks.txt   # extra packages for the Databricks cluster
+├── requirements-dev.txt          # packages for local/CI pytest+ruff
+├── .github/workflows/
+│   └── ci.yml                    # lint + pytest on every PR/push (see §7)
 ├── conf/
 │   └── unity_catalog.yml         # catalog/schema names per environment (dev/prod)
 ├── sql/
 │   └── unity_catalog_bootstrap.sql
 ├── src/
-│   ├── ingestion/                # nba_api extraction -> bronze (ports pipeline/extract.py)
-│   ├── transform/                # bronze -> silver (ports pipeline/transform.py, pipeline/load.py)
-│   ├── features/                 # silver -> gold (rolling stats, Elo, leakage-safe joins)
-│   └── modeling/                 # train.py, score.py, MLflow logging
+│   ├── ingestion/                # nba_api extraction -> bronze (extract.py, rate_limit.py, run_ingest.py)
+│   ├── transform/                # bronze -> silver (clean.py, build_silver.py)
+│   ├── features/                 # silver -> gold (engineer.py: rolling stats, Elo, leakage-safe joins; build_gold.py)
+│   ├── modeling/                 # dataset.py, split.py, evaluate.py, train.py, train_xgboost.py,
+│   │                              # registry.py, state.py, score.py, mlflow_utils.py
+│   └── quality/                  # checks.py: row-count/null/uniqueness gates (see §7)
 ├── jobs/
-│   └── nba_pipeline_job.yml      # Databricks Workflow task graph
-├── tests/
-│   ├── test_transform.py
-│   ├── test_features_no_leakage.py   # asserts feature-date < game-date for every row
-│   └── test_elo.py
+│   └── README.md                  # explains why the task graphs live in databricks.yml, not here
+├── tests/                        # one test file per src/ module above, runnable without
+│                                  # a live Databricks cluster (small fixture DataFrames)
 └── notebooks/                    # exploratory only — no production logic lives here
 ```
 
@@ -167,15 +193,15 @@ Kept as a **separate repo** from `GoSpursGo` rather than a branch/folder inside 
 
 ## 7. Software & data engineering best practices checklist
 
-- [ ] **Deploy-as-code**: Databricks Asset Bundles (`databricks.yml`) define jobs/clusters — no manual click-ops in the workspace UI. Bundle is environment-parameterized (`dev` / `prod` targets → different Unity Catalog catalogs).
-- [ ] **Version control**: this repo synced via Databricks Repos (Git integration), so notebooks/jobs run from the same commit history as GitHub.
-- [ ] **Testing**: pytest for transform/feature logic, runnable locally without a live Databricks cluster (use small fixture DataFrames). Leakage test (§3) is mandatory, not optional.
-- [ ] **CI**: GitHub Actions running lint (`ruff`) + pytest on every PR, before anything touches the Databricks bundle.
-- [ ] **Data quality gates**: row-count and null checks between bronze→silver and silver→gold (Databricks' built-in Delta Live Tables expectations, or plain assertions if not using DLT) — a job should fail loudly, not silently load garbage.
-- [ ] **Secrets management**: no credentials in code; anything needed goes in a Databricks secret scope. (Note: `nba_api` itself needs no key — this matters more once you add e.g. a Slack webhook for alerts.)
-- [ ] **Environment separation**: `dev` catalog for iteration, `prod` catalog for the scheduled job — never developed against prod tables directly.
-- [ ] **Idempotency**: preserved from the existing pipeline's design — merges/upserts on natural keys, safe to re-run any day without duplicating rows.
-- [ ] **Documentation**: this PLAN.md plus a README per `src/` subfolder explaining *why*, not just what (mirrors the existing GoSpursGo README's "Design decisions" section, which is a good model to follow).
+- [x] **Deploy-as-code**: Databricks Asset Bundles (`databricks.yml`) define jobs/clusters — no manual click-ops in the workspace UI. Bundle is environment-parameterized (`dev` / `prod` targets → different Unity Catalog catalogs). *(code written; not yet deployed to a real workspace — Phase 0)*
+- [ ] **Version control**: this repo synced via Databricks Repos (Git integration), so notebooks/jobs run from the same commit history as GitHub. *(requires a live Databricks workspace — Phase 0)*
+- [x] **Testing**: pytest for transform/feature logic, runnable locally without a live Databricks cluster (use small fixture DataFrames). Leakage test (§3) is mandatory, not optional. *(45 tests passing, `tests/`)*
+- [x] **CI**: GitHub Actions running lint (`ruff`) + pytest on every PR, before anything touches the Databricks bundle. *(written — `.github/workflows/ci.yml` — but currently disabled/renamed to `.disabled` at the user's request until ready to run against GitHub)*
+- [x] **Data quality gates**: row-count and null checks between bronze→silver and silver→gold (Databricks' built-in Delta Live Tables expectations, or plain assertions if not using DLT) — a job should fail loudly, not silently load garbage. *(`src/quality/checks.py`, called before every bronze/silver/gold/predictions write)*
+- [ ] **Secrets management**: no credentials in code; anything needed goes in a Databricks secret scope. *(true so far — `nba_api` needs no key — but there's no secret scope to configure until Phase 0 creates a workspace; matters once e.g. a Slack webhook is added)*
+- [ ] **Environment separation**: `dev` catalog for iteration, `prod` catalog for the scheduled job — never developed against prod tables directly. *(catalog names are parameterized in code — `conf/unity_catalog.yml`, `databricks.yml` targets — but the actual dev/prod catalogs don't exist until Phase 0 creates them)*
+- [x] **Idempotency**: preserved from the existing pipeline's design — merges/upserts on natural keys, safe to re-run any day without duplicating rows.
+- [x] **Documentation**: this PLAN.md plus a README per `src/` subfolder explaining *why*, not just what (mirrors the existing GoSpursGo README's "Design decisions" section, which is a good model to follow).
 
 ---
 
@@ -208,7 +234,7 @@ Kept as a **separate repo** from `GoSpursGo` rather than a branch/folder inside 
 
 ## 10. Open questions to resolve before/during Phase 0
 
-1. **"This season's matchup winner"** — do you want predictions for every regular-season game as it's scheduled, or a specific set of head-to-head series? (Plan above assumes: every scheduled game, scored the day before/of.)
+1. **"This season's matchup winner"** — do you want predictions for every regular-season game as it's scheduled, or a specific set of head-to-head series? (As implemented: `src/modeling/score.py` scores every game in the next 7 days, re-scored daily as each game gets closer and team form updates — not a single score generated once the day before/of, as originally assumed here.)
 2. `nba_api` rate limits at 30-team historical scale — initial backfill (multiple past seasons × 30 teams) will take a while under polite rate limiting; may be worth running the historical backfill once locally/in Fargate rather than as a Databricks job, then handing off to Databricks only for the ongoing daily incremental load.
 3. Databricks free-trial account vs. a paid workspace from day one — recommend starting the trial in Phase 0 before committing AWS spend.
 4. Do you want predictions surfaced anywhere public (e.g., added to your resume site) once the model's working, or is this GitHub-repo-only for now? Affects whether Phase 6 needs a lightweight serving layer.

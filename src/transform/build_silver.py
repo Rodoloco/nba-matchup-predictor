@@ -1,6 +1,7 @@
 # Databricks notebook source
-"""Silver build entrypoint -- referenced by jobs/nba_pipeline_job.yml as
-the build_silver task. Reads today's bronze tables, applies the pure
+"""Silver build entrypoint -- referenced by databricks.yml's build_silver
+task in both the nba_daily_pipeline and nba_weekly_retrain jobs. Reads
+today's bronze tables, applies the pure
 pandas transforms in clean.py, and upserts into silver Delta tables on
 each table's natural key so re-runs never duplicate rows.
 

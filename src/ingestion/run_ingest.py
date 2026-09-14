@@ -1,6 +1,7 @@
 # Databricks notebook source
-"""Bronze ingestion entrypoint -- referenced by jobs/nba_pipeline_job.yml
-as the ingest_all_teams task. Landed as-is, one Delta table per nba_api
+"""Bronze ingestion entrypoint -- referenced by databricks.yml's
+ingest_all_teams task in both the nba_daily_pipeline and nba_weekly_retrain
+jobs. Landed as-is, one Delta table per nba_api
 endpoint, tagged with _ingest_date. Bronze is append-only across days (the
 audit trail), but idempotent within a day: re-running the same day first
 deletes that day's rows before re-inserting, so retries never duplicate.

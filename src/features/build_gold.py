@@ -1,6 +1,7 @@
 # Databricks notebook source
-"""Gold build entrypoint -- referenced by jobs/nba_pipeline_job.yml as the
-build_gold_features task. Reads silver.team_game_logs, computes
+"""Gold build entrypoint -- referenced by databricks.yml's build_gold_features
+task in both the nba_daily_pipeline and nba_weekly_retrain jobs. Reads
+silver.team_game_logs, computes
 matchup_features and matchup_labels (see src/features/engineer.py), and
 upserts into gold Delta tables on each table's natural key.
 
