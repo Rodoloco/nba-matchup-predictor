@@ -7,6 +7,7 @@ from src.transform.clean import (
     clean_rosters,
     clean_team_game_logs,
     clean_teams,
+    clean_upcoming_games,
 )
 
 
@@ -127,3 +128,23 @@ def test_clean_player_game_logs_types_and_dedupes():
     assert row["player_id"] == 101
     assert row["team_id"] == 1610612759
     assert row["season"] == "2023-24"
+
+
+def test_clean_upcoming_games_renames_and_dedupes_on_reschedule():
+    raw = pd.DataFrame(
+        [
+            {"GAME_ID": "0022400500", "GAME_DATE_EST": "2024-01-07",
+             "HOME_TEAM_ID": 1610612759, "VISITOR_TEAM_ID": 1610612747,
+             "_ingest_date": "2024-01-01"},
+            # rescheduled to a later date, re-fetched the next day
+            {"GAME_ID": "0022400500", "GAME_DATE_EST": "2024-01-09",
+             "HOME_TEAM_ID": 1610612759, "VISITOR_TEAM_ID": 1610612747,
+             "_ingest_date": "2024-01-02"},
+        ]
+    )
+    out = clean_upcoming_games(raw)
+    assert len(out) == 1
+    row = out.iloc[0]
+    assert str(row["game_date"]) == "2024-01-09"
+    assert row["home_team_id"] == 1610612759
+    assert row["away_team_id"] == 1610612747

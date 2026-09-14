@@ -82,6 +82,17 @@ resources:
             - pypi:
                 package: xgboost
 
+        - task_key: score_upcoming_matchups
+          depends_on:
+            - task_key: build_gold_features
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/modeling/score.py
+          # Scores with whatever model currently holds the Production
+          # alias -- does not depend on today's training tasks. Weekly
+          # retrain (train_baseline/train_xgboost) only changes what
+          # Production points to; daily scoring just uses it.
+
       schedule:
         quartz_cron_expression: "0 0 9 * * ?"   # daily, 9am UTC
         timezone_id: UTC

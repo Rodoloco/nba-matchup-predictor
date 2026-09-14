@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS ${catalog}.silver.player_game_logs (
 ) USING DELTA
 PARTITIONED BY (season);
 
+CREATE TABLE IF NOT EXISTS ${catalog}.silver.upcoming_games (
+  game_id       STRING NOT NULL,
+  game_date     DATE   NOT NULL,
+  home_team_id  BIGINT NOT NULL,
+  away_team_id  BIGINT NOT NULL,
+  CONSTRAINT upcoming_games_pk PRIMARY KEY (game_id)
+) USING DELTA;
+
 -- ---------------------------------------------------------------------------
 -- Gold tables
 -- ---------------------------------------------------------------------------
@@ -91,4 +99,16 @@ CREATE TABLE IF NOT EXISTS ${catalog}.gold.matchup_labels (
   away_team_id  BIGINT NOT NULL,
   home_win      BOOLEAN NOT NULL,
   CONSTRAINT matchup_labels_pk PRIMARY KEY (game_id)
+) USING DELTA;
+
+CREATE TABLE IF NOT EXISTS ${catalog}.gold.predictions (
+  game_id                STRING  NOT NULL,
+  game_date              DATE    NOT NULL,
+  home_team_id           BIGINT  NOT NULL,
+  away_team_id           BIGINT  NOT NULL,
+  home_win_probability   DOUBLE  NOT NULL,
+  predicted_home_win     BOOLEAN NOT NULL,
+  model_uri              STRING  NOT NULL,
+  scored_at              TIMESTAMP NOT NULL,
+  CONSTRAINT predictions_pk PRIMARY KEY (game_id)
 ) USING DELTA;

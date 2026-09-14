@@ -18,6 +18,7 @@ from src.transform.clean import (
     clean_rosters,
     clean_team_game_logs,
     clean_teams,
+    clean_upcoming_games,
 )
 
 CURRENT_SEASON = "2025-26"
@@ -71,6 +72,12 @@ def main():
         "player_game_logs",
         ["game_id", "player_id"],
     )
+
+    bronze_upcoming_games = spark.table(  # noqa: F821
+        f"{catalog}.bronze.upcoming_games"
+    ).toPandas()
+    silver_upcoming_games_pdf = clean_upcoming_games(bronze_upcoming_games)
+    _merge(silver_upcoming_games_pdf, catalog, "upcoming_games", ["game_id"])
 
 
 if __name__ == "__main__":

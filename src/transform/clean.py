@@ -150,3 +150,21 @@ def clean_player_game_logs(bronze_player_game_logs: pd.DataFrame) -> pd.DataFram
     if "_ingest_date" in df.columns:
         cols.append("_ingest_date")
     return _dedupe_latest(df[cols], keys)
+
+
+def clean_upcoming_games(bronze_upcoming_games: pd.DataFrame) -> pd.DataFrame:
+    """Scheduled-but-not-yet-played games, feeding the batch inference job
+    (Phase 6). Same schedule can be re-fetched on consecutive days as the
+    lookahead window slides, so dedupe on game_id keeping the latest ingest
+    (a rescheduled game should reflect its newest known date/time)."""
+    df = bronze_upcoming_games.copy()
+    df["game_id"] = df["GAME_ID"].astype(str)
+    df["game_date"] = pd.to_datetime(df["GAME_DATE_EST"]).dt.date
+    df["home_team_id"] = df["HOME_TEAM_ID"].astype("int64")
+    df["away_team_id"] = df["VISITOR_TEAM_ID"].astype("int64")
+
+    keys = ["game_id"]
+    cols = ["game_id", "game_date", "home_team_id", "away_team_id"]
+    if "_ingest_date" in df.columns:
+        cols.append("_ingest_date")
+    return _dedupe_latest(df[cols], keys)

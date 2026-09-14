@@ -18,6 +18,7 @@ from src.ingestion.extract import (
     extract_rosters,
     extract_team_game_logs,
     extract_teams,
+    extract_upcoming_games,
 )
 
 CURRENT_SEASON = "2025-26"
@@ -44,6 +45,7 @@ def main():
     _land(extract_rosters(CURRENT_SEASON), catalog, "rosters")
     _land(extract_team_game_logs(CURRENT_SEASON), catalog, "team_game_logs")
     _land(extract_player_game_logs(CURRENT_SEASON), catalog, "player_game_logs")
+    _land(extract_upcoming_games(), catalog, "upcoming_games")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,20 @@ def _win_streak_before_game(wins: pd.Series) -> pd.Series:
     return pd.Series(streak_entering, index=wins.index, dtype="int64")
 
 
+def compute_current_streak(wins: pd.Series) -> int:
+    """Signed streak *after* the last game in `wins` -- the value a team
+    carries into its next, not-yet-played game. Same increment rule as
+    _win_streak_before_game, just returning the final state instead of
+    the per-game history of it."""
+    current = 0
+    for w in wins:
+        if w:
+            current = current + 1 if current >= 0 else 1
+        else:
+            current = current - 1 if current <= 0 else -1
+    return current
+
+
 def _add_rolling_and_streak_features(df: pd.DataFrame) -> pd.DataFrame:
     df = df.sort_values(["team_id", "game_date", "game_id"]).copy()
     by_team = df.groupby("team_id", group_keys=False)
@@ -92,11 +106,10 @@ def _add_h2h_win_pct(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def compute_elo_ratings(df: pd.DataFrame) -> pd.Series:
-    """Pre-game Elo rating for every (game_id, team_id) row, updated
-    sequentially in chronological game order across the whole league.
-    The rating used as a feature for a game is always its value *before*
-    that game is played."""
+def _elo_walk(df: pd.DataFrame) -> tuple[dict[tuple, float], dict[int, float]]:
+    """Sequential Elo update in chronological game order across the whole
+    league. Returns (pre_game_rating by (game_id, team_id), final ratings
+    by team_id after the last game in df) -- the same walk, two views."""
     home_games = df[df["is_home"]].sort_values(["game_date", "game_id"])
 
     ratings: dict[int, float] = {}
@@ -118,11 +131,26 @@ def compute_elo_ratings(df: pd.DataFrame) -> pd.Series:
         ratings[home_id] = home_elo + ELO_K * (actual_home - expected_home)
         ratings[away_id] = away_elo + ELO_K * ((1.0 - actual_home) - (1.0 - expected_home))
 
+    return pre_game_rating, ratings
+
+
+def compute_elo_ratings(df: pd.DataFrame) -> pd.Series:
+    """Pre-game Elo rating for every (game_id, team_id) row -- the rating
+    used as a feature for a game is always its value *before* that game
+    is played."""
+    pre_game_rating, _final_ratings = _elo_walk(df)
     return pd.Series(
         [pre_game_rating[(gid, tid)] for gid, tid in zip(df["game_id"], df["team_id"])],
         index=df.index,
         dtype="float64",
     )
+
+
+def compute_final_elo_ratings(df: pd.DataFrame) -> dict[int, float]:
+    """Each team's Elo rating after the most recent game in df -- the
+    pre-game value to use for that team's *next*, not-yet-played game."""
+    _pre_game_rating, final_ratings = _elo_walk(df)
+    return final_ratings
 
 
 def build_matchup_features(team_game_logs: pd.DataFrame) -> pd.DataFrame:
