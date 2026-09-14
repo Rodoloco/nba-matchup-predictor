@@ -1,6 +1,13 @@
 # Databricks Asset Bundle — deploy-as-code definition for the NBA matchup
 # predictor pipeline. Deploy with `databricks bundle deploy -t dev` (or `prod`).
 # Docs: https://docs.databricks.com/en/dev-tools/bundles/index.html
+#
+# Two separate jobs, per PLAN.md section 5: daily scoring uses whatever
+# model currently holds the Production alias; only the weekly job retrains
+# and re-promotes. Each job is its own independent task graph (Databricks
+# jobs can't depend on tasks in a different job), so ingest/silver/gold
+# are duplicated across both rather than shared -- each job re-derives the
+# freshest data it needs before doing its own thing with it.
 
 bundle:
   name: nba-matchup-predictor
@@ -29,8 +36,8 @@ targets:
 
 resources:
   jobs:
-    nba_pipeline_job:
-      name: nba-matchup-predictor-pipeline
+    nba_daily_pipeline:
+      name: nba-matchup-predictor-daily
       # Job cluster only — spins up per run, autoterminates immediately after.
       # Never define an all-purpose/interactive cluster here.
       job_clusters:
@@ -39,6 +46,66 @@ resources:
             spark_version: 15.4.x-scala2.12
             node_type_id: ${var.node_type_id}
             num_workers: 0            # single-node
+            autotermination_minutes: 10
+            data_security_mode: SINGLE_USER
+
+      tasks:
+        - task_key: ingest_all_teams
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/ingestion/run_ingest.py
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          libraries:
+            - pypi:
+                package: nba_api
+
+        - task_key: build_silver
+          depends_on:
+            - task_key: ingest_all_teams
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/transform/build_silver.py
+          max_retries: 2
+          min_retry_interval_millis: 60000
+
+        - task_key: build_gold_features
+          depends_on:
+            - task_key: build_silver
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/features/build_gold.py
+          max_retries: 2
+          min_retry_interval_millis: 60000
+
+        - task_key: score_upcoming_matchups
+          depends_on:
+            - task_key: build_gold_features
+          job_cluster_key: pipeline_cluster
+          notebook_task:
+            notebook_path: ./src/modeling/score.py
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          # Scores with whatever model currently holds the Production
+          # alias. Never trains -- retraining/re-promotion only happens
+          # in nba_weekly_retrain below.
+
+      schedule:
+        quartz_cron_expression: "0 0 9 * * ?"   # daily, 9am UTC
+        timezone_id: UTC
+
+      email_notifications:
+        on_failure:
+          - <your-email>@example.com
+
+    nba_weekly_retrain:
+      name: nba-matchup-predictor-weekly-retrain
+      job_clusters:
+        - job_cluster_key: pipeline_cluster
+          new_cluster:
+            spark_version: 15.4.x-scala2.12
+            node_type_id: ${var.node_type_id}
+            num_workers: 0
             autotermination_minutes: 10
             data_security_mode: SINGLE_USER
 
@@ -91,22 +158,13 @@ resources:
           libraries:
             - pypi:
                 package: xgboost
-
-        - task_key: score_upcoming_matchups
-          depends_on:
-            - task_key: build_gold_features
-          job_cluster_key: pipeline_cluster
-          notebook_task:
-            notebook_path: ./src/modeling/score.py
-          max_retries: 2
-          min_retry_interval_millis: 60000
-          # Scores with whatever model currently holds the Production
-          # alias -- does not depend on today's training tasks. Weekly
-          # retrain (train_baseline/train_xgboost) only changes what
-          # Production points to; daily scoring just uses it.
+          # Registers to Unity Catalog and promotes to Production/Staging
+          # by comparing log_loss against the current Production alias
+          # (src/modeling/registry.py) -- this is the only place that
+          # ever changes what Production points to.
 
       schedule:
-        quartz_cron_expression: "0 0 9 * * ?"   # daily, 9am UTC
+        quartz_cron_expression: "0 0 6 ? * SUN"   # weekly, Sunday 6am UTC
         timezone_id: UTC
 
       email_notifications:

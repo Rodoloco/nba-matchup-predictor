@@ -115,13 +115,20 @@ One row per **(game_id, team_id)**, built entirely from information available *b
 
 ## 5. Orchestration
 
-Single Databricks **Workflow (Job)** with sequential/dependent tasks:
+Two Databricks **Workflows (Jobs)**, per the retraining cadence below —
+Databricks jobs can't depend on tasks in a different job, so ingest/
+silver/gold are duplicated across both rather than shared:
 
 ```
-ingest_all_teams  →  build_silver  →  build_gold_features  →  train_or_score
+nba_daily_pipeline (daily, 9am UTC):
+  ingest_all_teams → build_silver → build_gold_features → score_upcoming_matchups
+
+nba_weekly_retrain (weekly, Sunday 6am UTC):
+  ingest_all_teams → build_silver → build_gold_features → train_baseline
+                                                          → train_xgboost
 ```
 
-- **Schedule**: daily (games happen most nights in-season; a nightly run keeps rolling features current).
+- **Schedule**: daily scoring (games happen most nights in-season; a nightly run keeps predictions current using whatever model currently holds the Production alias); weekly retrain or re-promotion is the only thing that changes what Production points to.
 - **Compute**: job cluster (spins up per run, autoterminates immediately after — never an all-purpose cluster left running). Single-node, smallest available instance type — this workload doesn't need distributed Spark.
 - **Retraining cadence**: weekly full retrain, not every run — daily runs just refresh features and score upcoming matchups with the current registered model.
 - **Failure handling**: task-level retries (2x) + a run-failure email/Slack alert. Don't let a silent failure quietly stop the season's data from updating.

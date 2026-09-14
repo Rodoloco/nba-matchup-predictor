@@ -25,9 +25,10 @@ Databricks.
 ## Repo layout
 
 - `sql/` — Unity Catalog + Delta table DDL (bronze/silver/gold schemas)
-- `databricks.yml` — Databricks Asset Bundle: cluster, 6-task job graph
-  (ingest → silver → gold → train baseline/XGBoost → score), retries,
-  schedule, failure alerting
+- `databricks.yml` — Databricks Asset Bundle: two job graphs, a daily one
+  (ingest → silver → gold → score) and a weekly retrain (ingest → silver
+  → gold → train baseline/XGBoost), each with retries, its own schedule,
+  and failure alerting
 - `conf/` — per-environment (dev/prod) Unity Catalog naming
 - `src/ingestion/` — nba_api extraction (teams/rosters/game logs/upcoming
   schedule) → bronze, with rate limiting and retry-with-backoff
