@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/transform -> files
+del _sys, _nb
 """Silver build entrypoint -- referenced by databricks.yml's build_silver
 task in both the nba_daily_pipeline and nba_weekly_retrain jobs. Reads
 today's bronze tables, applies the pure
@@ -84,7 +88,8 @@ def main():
         f"{catalog}.bronze.upcoming_games"
     ).toPandas()
     silver_upcoming_games_pdf = clean_upcoming_games(bronze_upcoming_games)
-    _merge(silver_upcoming_games_pdf, catalog, "upcoming_games", ["game_id"])
+    if not silver_upcoming_games_pdf.empty:
+        _merge(silver_upcoming_games_pdf, catalog, "upcoming_games", ["game_id"])
 
 
 if __name__ == "__main__":

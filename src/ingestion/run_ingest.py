@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/ingestion -> files
+del _sys, _nb
 """Bronze ingestion entrypoint -- referenced by databricks.yml's
 ingest_all_teams task in both the nba_daily_pipeline and nba_weekly_retrain
 jobs. Landed as-is, one Delta table per nba_api

@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/modeling -> files
+del _sys, _nb
 """Batch inference -- referenced by databricks.yml's nba_daily_pipeline
 job as the score_upcoming_matchups task (PLAN.md section 5 & Phase 6). Loads the
 current Production model from the Unity Catalog Model Registry, scores
@@ -63,7 +67,11 @@ def main():
         return
 
     model_uri = f"models:/{catalog}.gold.{REGISTERED_MODEL_NAME}@{PRODUCTION_ALIAS}"
-    model = mlflow.pyfunc.load_model(model_uri)
+    try:
+        model = mlflow.pyfunc.load_model(model_uri)
+    except Exception:
+        print(f"No Production model found at {model_uri} — skipping scoring until weekly retrain completes.")
+        return
 
     X, _ = prepare_xy(scoring_frame.assign(home_win=0), feature_matrix_columns())
     home_win_probability = model.predict(X)

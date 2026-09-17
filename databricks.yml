@@ -8,6 +8,9 @@
 # jobs can't depend on tasks in a different job), so ingest/silver/gold
 # are duplicated across both rather than shared -- each job re-derives the
 # freshest data it needs before doing its own thing with it.
+#
+# Uses serverless compute (workspace default). Libraries specified via
+# job-level environments block (required for serverless tasks).
 
 bundle:
   name: nba-matchup-predictor
@@ -15,9 +18,6 @@ bundle:
 variables:
   catalog:
     description: Unity Catalog catalog name for this environment
-  node_type_id:
-    description: Smallest instance type available in the workspace region
-    default: m5d.large
 
 targets:
   dev:
@@ -25,65 +25,68 @@ targets:
     variables:
       catalog: nba_dev
     workspace:
-      host: https://<your-workspace-url>
+      host: https://dbc-d3edcf27-f89d.cloud.databricks.com
 
   prod:
     mode: production
     variables:
       catalog: nba_prod
     workspace:
-      host: https://<your-workspace-url>
+      host: https://dbc-d3edcf27-f89d.cloud.databricks.com
 
 resources:
   jobs:
     nba_daily_pipeline:
       name: nba-matchup-predictor-daily
-      # Job cluster only — spins up per run, autoterminates immediately after.
-      # Never define an all-purpose/interactive cluster here.
-      job_clusters:
-        - job_cluster_key: pipeline_cluster
-          new_cluster:
-            spark_version: 15.4.x-scala2.12
-            node_type_id: ${var.node_type_id}
-            num_workers: 0            # single-node
-            autotermination_minutes: 10
-            data_security_mode: SINGLE_USER
+
+      environments:
+        - environment_key: default
+          spec:
+            client: "1"
+            dependencies:
+              - "numpy<2"
+              - nba_api
 
       tasks:
         - task_key: ingest_all_teams
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/ingestion/run_ingest.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
-          libraries:
-            - pypi:
-                package: nba_api
 
         - task_key: build_silver
           depends_on:
             - task_key: ingest_all_teams
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/transform/build_silver.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
 
         - task_key: build_gold_features
           depends_on:
             - task_key: build_silver
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/features/build_gold.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
 
         - task_key: score_upcoming_matchups
           depends_on:
             - task_key: build_gold_features
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/modeling/score.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
           # Scores with whatever model currently holds the Production
@@ -96,68 +99,73 @@ resources:
 
       email_notifications:
         on_failure:
-          - <your-email>@example.com
+          - rodolfo.lopez3@gmail.com
 
     nba_weekly_retrain:
       name: nba-matchup-predictor-weekly-retrain
-      job_clusters:
-        - job_cluster_key: pipeline_cluster
-          new_cluster:
-            spark_version: 15.4.x-scala2.12
-            node_type_id: ${var.node_type_id}
-            num_workers: 0
-            autotermination_minutes: 10
-            data_security_mode: SINGLE_USER
+
+      environments:
+        - environment_key: default
+          spec:
+            client: "1"
+            dependencies:
+              - "numpy<2"
+              - nba_api
+              - xgboost
 
       tasks:
         - task_key: ingest_all_teams
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/ingestion/run_ingest.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
-          libraries:
-            - pypi:
-                package: nba_api
 
         - task_key: build_silver
           depends_on:
             - task_key: ingest_all_teams
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/transform/build_silver.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
 
         - task_key: build_gold_features
           depends_on:
             - task_key: build_silver
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/features/build_gold.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
 
         - task_key: train_baseline
           depends_on:
             - task_key: build_gold_features
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/modeling/train.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
 
         - task_key: train_xgboost
           depends_on:
             - task_key: build_gold_features
-          job_cluster_key: pipeline_cluster
+          environment_key: default
           notebook_task:
             notebook_path: ./src/modeling/train_xgboost.py
+            base_parameters:
+              catalog: ${var.catalog}
           max_retries: 2
           min_retry_interval_millis: 60000
-          libraries:
-            - pypi:
-                package: xgboost
           # Registers to Unity Catalog and promotes to Production/Staging
           # by comparing log_loss against the current Production alias
           # (src/modeling/registry.py) -- this is the only place that
@@ -169,4 +177,4 @@ resources:
 
       email_notifications:
         on_failure:
-          - <your-email>@example.com
+          - rodolfo.lopez3@gmail.com

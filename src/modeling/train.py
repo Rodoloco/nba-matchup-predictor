@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/modeling -> files
+del _sys, _nb
 """Baseline model training -- referenced by databricks.yml's
 nba_weekly_retrain job as the train_baseline task. Fits logistic
 regression on gold.matchup_features/matchup_labels, evaluates against a

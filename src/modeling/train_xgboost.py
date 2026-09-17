@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/modeling -> files
+del _sys, _nb
 """XGBoost iteration -- referenced by databricks.yml's nba_weekly_retrain
 job as the train_xgboost task (PLAN.md section 4, points 3 & 5).
 Gradient-boosted trees are typically the strongest tabular performer for

@@ -1,4 +1,8 @@
 # Databricks notebook source
+import sys as _sys
+_nb = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
+_sys.path.insert(0, "/Workspace" + "/".join(_nb.split("/")[:-3]))  # files/src/features -> files
+del _sys, _nb
 """Gold build entrypoint -- referenced by databricks.yml's build_gold_features
 task in both the nba_daily_pipeline and nba_weekly_retrain jobs. Reads
 silver.team_game_logs, computes
