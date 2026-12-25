@@ -28,7 +28,7 @@ flowchart LR
 ## Status
 
 - Built and tested against live NBA data, from the 2020-21 season onward.
-- 62 automated tests pass.
+- 65 automated tests pass.
 - Next: build the image on the home server and schedule it. The Docker image
   and the upload to a real S3 bucket have not been run yet.
 

@@ -14,7 +14,7 @@ from src.modeling.evaluate import evaluate_predictions
 from src.modeling.state import build_scoring_frame
 from src.pipeline.models import load_model
 from src.pipeline.storage import Store
-from src.transform.clean import clean_upcoming_games
+from src.transform.clean import clean_teams, clean_upcoming_games
 
 SCHEMA_VERSION = 1
 SPURS = 1610612759
@@ -32,7 +32,30 @@ def _record(games: pd.DataFrame) -> dict:
     return {"wins": wins, "losses": len(games) - wins}
 
 
-def _season_summary(games: pd.DataFrame, league: pd.DataFrame, team_id: int) -> dict:
+def _conference_rank(league: pd.DataFrame, names: dict, team_id: int) -> dict:
+    """Place in the conference by win percentage. The NBA's tiebreakers aren't
+    applied, so teams level on win percentage are reported as tied."""
+    teams = clean_teams(
+        pd.DataFrame(
+            [
+                {"id": i, "abbreviation": t["abbreviation"], "full_name": t["name"]}
+                for i, t in names.items()
+            ]
+        )
+    ).set_index("id")
+    conference = teams.loc[team_id, "conference"]
+    rivals = teams.index[teams["conference"] == conference]
+    win_pct = league[league["team_id"].isin(rivals)].groupby("team_id")["win"].mean()
+    return {
+        "name": f"{conference}ern Conference",
+        "rank": int((win_pct > win_pct[team_id]).sum()) + 1,
+        "tied": bool((win_pct == win_pct[team_id]).sum() > 1),
+    }
+
+
+def _season_summary(
+    games: pd.DataFrame, league: pd.DataFrame, names: dict, team_id: int
+) -> dict:
     teams = league.groupby("team_id").agg(scored=("pts", "mean"), allowed=("opp_pts", "mean"))
     teams["margin"] = teams["scored"] - teams["allowed"]
     ranks = {
@@ -42,6 +65,7 @@ def _season_summary(games: pd.DataFrame, league: pd.DataFrame, team_id: int) -> 
     }
     return {
         "record": _record(games),
+        "conference": _conference_rank(league, names, team_id),
         "home": _record(games[games["is_home"]]),
         "away": _record(games[~games["is_home"]]),
         "last_10": _record(games.tail(10)),
@@ -54,6 +78,50 @@ def _season_summary(games: pd.DataFrame, league: pd.DataFrame, team_id: int) -> 
             for name, rank in ranks.items()
         },
     }
+
+
+def _strengths(team_box: pd.DataFrame, team_id: int, season: str) -> dict:
+    """How the team ranks at the things that decide games. Rates come from
+    season totals, so a slow game doesn't count as much as a fast one."""
+    box = team_box[team_box["season"] == season]
+    stats = ["fgm", "fga", "fg3m", "fta", "oreb", "dreb", "tov"]
+    own = box.groupby("team_id")[stats].sum().astype(float)
+    # In each game a team's opponent is the other row, so group by opponent_id.
+    opp = box.groupby("opponent_id")[stats].sum().astype(float)
+
+    def shooting(t):  # a three counts as 1.5 makes
+        return (t["fgm"] + 0.5 * t["fg3m"]) / t["fga"]
+
+    def turnovers(t):  # share of plays; 0.44 turns free throws into trips
+        return t["tov"] / (t["fga"] + 0.44 * t["fta"] + t["tov"])
+
+    rates = {  # name: (rate, whether higher is better)
+        "shooting": (shooting(own), True),
+        "opponent_shooting": (shooting(opp), False),
+        "turnovers": (turnovers(own), False),
+        "forced_turnovers": (turnovers(opp), True),
+        "offensive_rebounding": (own["oreb"] / (own["oreb"] + opp["dreb"]), True),
+        "defensive_rebounding": (own["dreb"] / (own["dreb"] + opp["oreb"]), True),
+    }
+    return {
+        "teams": len(own),
+        "ranked": {
+            name: {
+                "value": round(float(rate[team_id]), 3),
+                "league_rank": int(
+                    rate.rank(ascending=not higher_is_better, method="min")[team_id]
+                ),
+            }
+            for name, (rate, higher_is_better) in rates.items()
+        },
+    }
+
+
+def _by_opponent(games: pd.DataFrame, league: pd.DataFrame) -> dict:
+    """Record against teams that are above .500 today, and everyone else."""
+    win_pct = league.groupby("team_id")["win"].mean()
+    winning = games["opponent_id"].map(win_pct) > 0.5
+    return {"winning_teams": _record(games[winning]), "other_teams": _record(games[~winning])}
 
 
 def _last_game(game, names: dict, team_box: pd.DataFrame, player_box: pd.DataFrame) -> dict:
@@ -81,18 +149,30 @@ def _last_game(game, names: dict, team_box: pd.DataFrame, player_box: pd.DataFra
     }
 
 
-def _players(player_box: pd.DataFrame, team_id: int, season: str) -> list[dict]:
-    """Season averages for games played with this team, highest scorers first."""
+def _players(
+    player_box: pd.DataFrame, team_id: int, season: str, recent_games: set
+) -> list[dict]:
+    """Season averages for games played with this team, highest scorers first.
+    `last_10` covers the team's last 10 games, so `games` there can be lower."""
     box = player_box[(player_box["team_id"] == team_id) & (player_box["season"] == season)]
     averages = box.groupby(["player_id", "player_name"]).agg(
         games=("game_id", "size"), **{s: (s, "mean") for s in PLAYER_STATS}
     )
     averages = averages.sort_values("pts", ascending=False).reset_index()
+    recent = box[box["game_id"].isin(recent_games)].groupby("player_id")["pts"].agg(
+        ["size", "mean"]
+    )
     return [
         {
             "name": p["player_name"],
             "games": int(p["games"]),
             **{s: round(float(p[s]), 1) for s in PLAYER_STATS},
+            "last_10": {
+                "games": int(recent.loc[p["player_id"], "size"]),
+                "pts": round(float(recent.loc[p["player_id"], "mean"]), 1),
+            }
+            if p["player_id"] in recent.index
+            else None,
         }
         for p in averages.to_dict("records")
     ]
@@ -224,7 +304,9 @@ def build_team_page(store: Store, team_id: int = SPURS) -> dict:
         "season": season,
         "data_through": _date(league["game_date"].max()),
         "team": names[team_id],
-        "summary": _season_summary(games, league, team_id),
+        "summary": _season_summary(games, league, names, team_id),
+        "strengths": _strengths(team_box, team_id, season),
+        "by_opponent": _by_opponent(games, league),
         "last_game": _last_game(
             next(games.tail(1).itertuples()), names, team_box, player_box
         ),
@@ -242,7 +324,7 @@ def build_team_page(store: Store, team_id: int = SPURS) -> dict:
             }
             for g in games.itertuples()
         ],
-        "players": _players(player_box, team_id, season),
+        "players": _players(player_box, team_id, season, set(games["game_id"].tail(10))),
     }
 
 

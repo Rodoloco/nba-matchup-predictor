@@ -17,7 +17,7 @@ from src.quality.checks import DataQualityError
 from src.transform.clean import BOX_SCORE_STATS
 
 TODAY = date(2026, 12, 24)
-TEAMS = {1: "AAA", 2: "BBB", 3: "CCC", 4: "DDD"}
+TEAMS = {1: "SAS", 2: "OKC", 3: "LAL", 4: "BOS"}
 
 
 def fake_logs(season: str) -> pd.DataFrame:
@@ -246,6 +246,57 @@ def test_track_record_shows_misses_from_the_teams_side(page_store):
     assert record["recent"][0]["won"] is (not upset)
 
 
+def test_conference_rank_reports_ties():
+    names = {i: {"abbreviation": a, "name": a} for i, a in enumerate(["SAS", "OKC", "LAL", "BOS"])}
+    wins = {0: [1, 1, 0], 1: [1, 1, 0], 2: [0, 0, 0], 3: [1, 1, 1]}
+    league = pd.DataFrame(
+        [{"team_id": t, "win": bool(w)} for t, results in wins.items() for w in results]
+    )
+    west = "Western Conference"
+    rank = publish._conference_rank
+    assert rank(league, names, 0) == {"name": west, "rank": 1, "tied": True}
+    assert rank(league, names, 2) == {"name": west, "rank": 3, "tied": False}
+    assert rank(league, names, 3)["name"] == "Eastern Conference"
+
+
+def test_strengths_rank_the_better_team_first():
+    line = {"season": "2026-27", "fta": 0, "fga": 100}
+    good = {"team_id": 1, "opponent_id": 2, "fgm": 50, "fg3m": 10, "tov": 0, "oreb": 20, "dreb": 30}
+    bad = {"team_id": 2, "opponent_id": 1, "fgm": 40, "fg3m": 0, "tov": 25, "oreb": 10, "dreb": 30}
+    old = {**line, **bad, "season": "2025-26", "fgm": 100}
+    box = pd.DataFrame([{**line, **good}, {**line, **bad}, old])
+    result = publish._strengths(box, 1, "2026-27")
+    values = {name: s["value"] for name, s in result["ranked"].items()}
+    assert result["teams"] == 2
+    assert values == {
+        "shooting": 0.55, "opponent_shooting": 0.4, "turnovers": 0.0,
+        "forced_turnovers": 0.2, "offensive_rebounding": 0.4, "defensive_rebounding": 0.75,
+    }
+    assert {s["league_rank"] for s in result["ranked"].values()} == {1}
+    losing = publish._strengths(box, 2, "2026-27")["ranked"]
+    assert {s["league_rank"] for s in losing.values()} == {2}
+
+
+def test_record_by_opponent_and_recent_scoring():
+    league = pd.DataFrame(
+        [(1, 2, True), (1, 3, False), (1, 3, True), (2, 1, False), (3, 1, True), (3, 2, True),
+         (3, 1, False)],
+        columns=["team_id", "opponent_id", "win"],
+    )
+    split = publish._by_opponent(league[league["team_id"] == 1], league)
+    assert split["winning_teams"] == {"wins": 1, "losses": 1}
+    assert split["other_teams"] == {"wins": 1, "losses": 0}
+
+    box = pd.DataFrame(
+        [{"player_id": p, "player_name": n, "team_id": 1, "season": "S", "game_id": g,
+          **dict.fromkeys(publish.PLAYER_STATS, 0), "pts": pts}
+         for p, n, g, pts in [(7, "A", "g1", 10), (7, "A", "g2", 20), (8, "B", "g1", 4)]]
+    )
+    first, second = publish._players(box, 1, "S", {"g2"})
+    assert (first["pts"], first["last_10"]) == (15.0, {"games": 1, "pts": 20.0})
+    assert second["last_10"] is None
+
+
 def test_publish_uploads_only_the_page(page_store, monkeypatch):
     calls = []
 
@@ -256,7 +307,7 @@ def test_publish_uploads_only_the_page(page_store, monkeypatch):
     monkeypatch.setattr(publish.build_team_page, "__defaults__", (1,))
     publish.publish(page_store, "public", FakeS3())
     assert [c["Key"] for c in calls] == ["spurs.json"]
-    assert json.loads(calls[0]["Body"])["team"]["abbreviation"] == "AAA"
+    assert json.loads(calls[0]["Body"])["team"]["abbreviation"] == "SAS"
 
 
 def test_s3_sync_uploads_only_changes(tmp_path):
