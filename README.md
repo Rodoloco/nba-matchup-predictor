@@ -21,12 +21,14 @@ flowchart LR
     C --> H[Grade against results]
     G --> H
     G -.-> S[(S3 copy)]
+    G --> W[spurs.json<br/>for the website]
+    H --> W
 ```
 
 ## Status
 
 - Built and tested against live NBA data, from the 2020-21 season onward.
-- 59 automated tests pass.
+- 62 automated tests pass.
 - Next: build the image on the home server and schedule it. The Docker image
   and the upload to a real S3 bucket have not been run yet.
 
@@ -98,7 +100,7 @@ pytest tests/ -q
 
 | Path | Contents |
 |---|---|
-| `src/pipeline/` | Current pipeline: command line, steps, models, storage, S3 copy |
+| `src/pipeline/` | Current pipeline: command line, steps, models, storage, S3 copy, website file |
 | `src/ingestion/` | NBA API calls with rate limiting and retries |
 | `src/transform/` | Bronze to silver cleaning |
 | `src/features/` | Rolling form, rest days, head-to-head, Elo |

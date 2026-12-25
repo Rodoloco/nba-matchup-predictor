@@ -9,6 +9,7 @@ Settings (environment variables):
     NBA_DATA_DIR            where files are kept (default ./data)
     NBA_S3_BUCKET           optional; mirror files to this bucket
     NBA_S3_PREFIX           optional; folder inside the bucket
+    NBA_PUBLIC_BUCKET       optional; public bucket for the website's spurs.json
     NBA_FAILURE_WEBHOOK     optional; URL to POST to when a run fails
 """
 
@@ -22,7 +23,7 @@ import urllib.request
 
 import pandas as pd
 
-from src.pipeline import models, steps
+from src.pipeline import models, publish, steps
 from src.pipeline.seasons import current_season_start_year, today_eastern
 from src.pipeline.storage import Store, sync_to_s3
 
@@ -47,6 +48,8 @@ def run(command: str, store: Store) -> None:
     # After the predictions are saved, so a box score problem can't block them.
     steps.ingest_players(store, today)
     print("Box scores:", json.dumps(steps.build_box_scores(store, today)))
+    size = publish.publish(store, os.environ.get("NBA_PUBLIC_BUCKET"))
+    print(f"Website file: {size / 1024:.0f} KB")
 
     if bucket := os.environ.get("NBA_S3_BUCKET"):
         uploaded = sync_to_s3(store, bucket, os.environ.get("NBA_S3_PREFIX", ""))

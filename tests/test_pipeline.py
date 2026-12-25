@@ -1,5 +1,6 @@
 """End-to-end tests for the home-server pipeline, with a fake API and S3."""
 
+import json
 from datetime import date
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from src.features.engineer import ELO_BASE_RATING, _elo_walk, build_matchup_features
 from src.modeling.dataset import FEATURE_COLUMNS
 from src.modeling.state import build_scoring_frame
-from src.pipeline import cli, models, steps
+from src.pipeline import cli, models, publish, steps
 from src.pipeline.seasons import current_season_start_year, required_seasons
 from src.pipeline.storage import Store, sync_to_s3
 from src.quality.checks import DataQualityError
@@ -199,6 +200,63 @@ def test_neutral_site_game_has_no_home_advantage():
     pre, final = _elo_walk(game)
     assert pre == {("G", 1): ELO_BASE_RATING, ("G", 2): ELO_BASE_RATING}
     assert final == {1: 1510.0, 2: 1490.0}
+
+
+@pytest.fixture
+def page_store(trained):
+    for season in required_seasons(TODAY):
+        full = fake_logs(season).assign(**{s.upper(): 1 for s in BOX_SCORE_STATS if s != "pts"})
+        full["TEAM_NAME"] = "Team " + full["TEAM_ABBREVIATION"]
+        trained.add_snapshot(f"bronze/team_game_logs/{season}", full, pd.Timestamp.now(tz="UTC"))
+    schedule = fake_schedule(TODAY).assign(GAME_STATUS_TEXT="7:00 pm ET", ARENA_NAME=None)
+    trained.add_snapshot("bronze/schedule", schedule, pd.Timestamp.now(tz="UTC"))
+    steps.ingest_players(trained, TODAY, fake_players)
+    steps.build_box_scores(trained, TODAY)
+    steps.score(trained, TODAY)
+    return trained
+
+
+def test_team_page_matches_the_data(page_store):
+    page = publish.build_team_page(page_store, team_id=2)
+    logs = page_store.read("silver/team_game_logs")
+    ours = logs[(logs["team_id"] == 2) & (logs["season"] == "2026-27")]
+    assert page["summary"]["record"] == {
+        "wins": int(ours["win"].sum()), "losses": int((~ours["win"]).sum())
+    }
+    assert len(page["games"]) == len(ours)
+    assert sum(p["pts"] for p in page["last_game"]["players"]) == page["last_game"]["points"]
+    # Team 2 is away in N1, so its chance is the other side of the home team's.
+    home = page_store.read("gold/predictions").set_index("game_id")["home_win_probability"]
+    assert [g["is_home"] for g in page["upcoming"]] == [False]
+    assert page["upcoming"][0]["win_probability"] == pytest.approx(1 - home["N1"], abs=0.001)
+    assert page["track_record"]["live_league"] is None
+
+
+def test_track_record_shows_misses_from_the_teams_side(page_store):
+    logs = page_store.read("silver/team_game_logs")
+    home = page_store.read("gold/predictions").set_index("game_id")["home_win_probability"]
+    upset = bool(home["N1"] < 0.5)  # make the prediction wrong
+    result = logs.head(1).assign(game_id="N1", team_id=1, win=upset)
+    page_store.write("silver/team_game_logs", pd.concat([logs, result]))
+    steps.track_accuracy(page_store)
+    page_store.write("silver/team_game_logs", logs)
+    record = publish.build_team_page(page_store, team_id=2)["track_record"]
+    assert record["live_team"]["correct"] == 0
+    assert record["recent"][0]["correct"] is False
+    assert record["recent"][0]["won"] is (not upset)
+
+
+def test_publish_uploads_only_the_page(page_store, monkeypatch):
+    calls = []
+
+    class FakeS3:
+        def put_object(self, **kwargs):
+            calls.append(kwargs)
+
+    monkeypatch.setattr(publish.build_team_page, "__defaults__", (1,))
+    publish.publish(page_store, "public", FakeS3())
+    assert [c["Key"] for c in calls] == ["spurs.json"]
+    assert json.loads(calls[0]["Body"])["team"]["abbreviation"] == "AAA"
 
 
 def test_s3_sync_uploads_only_changes(tmp_path):

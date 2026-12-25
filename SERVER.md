@@ -44,6 +44,14 @@ NBA_FAILURE_WEBHOOK=...
 `NBA_FAILURE_WEBHOOK` is optional: a Home Assistant webhook automation URL,
 which receives `{"message": "..."}` when a run fails. Leave out unused lines.
 
+### Website file
+
+The Spurs page reads `spurs.json` from its own bucket, so nothing else is ever
+public. When the page is ready, create a second bucket whose policy allows
+public `s3:GetObject` on `spurs.json` only, let the same IAM user
+`s3:PutObject` that one file, and set `NBA_PUBLIC_BUCKET`. Until then the file
+is only written locally.
+
 ## 3. First run
 
 Downloads every season and trains the first model:
@@ -71,5 +79,6 @@ West Coast games finish and before the first tip-off (as early as noon Eastern).
 | `silver/team_box_scores.parquet`, `silver/player_box_scores.parquet` | Full stat lines for recaps |
 | `gold/predictions.parquet` | One prediction per game per day |
 | `gold/prediction_results.parquet` | Last prediction before each game, with the result |
+| `publish/spurs.json` | The one file the website reads |
 | `models/current.joblib` | Model in use |
 | `models/history/` | Every trained model and its scores |
