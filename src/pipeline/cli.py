@@ -44,6 +44,10 @@ def run(command: str, store: Store) -> None:
     if accuracy:
         print("Track record:", json.dumps(accuracy))
 
+    # After the predictions are saved, so a box score problem can't block them.
+    steps.ingest_players(store, today)
+    print("Box scores:", json.dumps(steps.build_box_scores(store, today)))
+
     if bucket := os.environ.get("NBA_S3_BUCKET"):
         uploaded = sync_to_s3(store, bucket, os.environ.get("NBA_S3_PREFIX", ""))
         print(f"Uploaded {len(uploaded)} files to S3")

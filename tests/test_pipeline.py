@@ -13,6 +13,7 @@ from src.pipeline import cli, models, steps
 from src.pipeline.seasons import current_season_start_year, required_seasons
 from src.pipeline.storage import Store, sync_to_s3
 from src.quality.checks import DataQualityError
+from src.transform.clean import BOX_SCORE_STATS
 
 TODAY = date(2026, 12, 24)
 TEAMS = {1: "AAA", 2: "BBB", 3: "CCC", 4: "DDD"}
@@ -80,7 +81,56 @@ def test_ingest_only_refetches_current_season(store):
 def test_ingest_rejects_a_truncated_response(store):
     with pytest.raises(DataQualityError):
         steps.ingest(store, TODAY, lambda s: fake_logs(s).head(4), fake_schedule)
-    assert len(store.read("bronze/team_game_logs/2026-27")) == 160
+    assert len(store.latest("bronze/team_game_logs/2026-27")) == 160
+
+
+def fake_players(season: str) -> pd.DataFrame:
+    """Two players per team per game, splitting the team's points."""
+    logs = fake_logs(season).assign(**{s.upper(): 1 for s in BOX_SCORE_STATS if s != "pts"})
+    starter = logs.assign(
+        PLAYER_ID=logs["TEAM_ID"] * 10, PLAYER_NAME="Starter", PTS=logs["PTS"] - 9
+    )
+    bench = logs.assign(PLAYER_ID=logs["TEAM_ID"] * 10 + 1, PLAYER_NAME="Bench", PTS=9)
+    return pd.concat([starter, bench], ignore_index=True)
+
+
+def test_snapshots_keep_every_version_and_skip_repeats(tmp_path):
+    store = Store(tmp_path)
+    first, second = pd.DataFrame({"a": [1]}), pd.DataFrame({"a": [2]})
+    at = pd.Timestamp("2026-12-24 13:00", tz="UTC")
+    assert store.add_snapshot("x", first, at)
+    assert not store.add_snapshot("x", first, at + pd.Timedelta(hours=1))
+    assert store.add_snapshot("x", second, at + pd.Timedelta(hours=2))
+    assert [store.read(n)["a"].item() for n in store.snapshots("x")] == [1, 2]
+    assert store.latest("x")["_fetched_at"].item() == at + pd.Timedelta(hours=2)
+    with pytest.raises(FileExistsError):
+        store.add_snapshot("x", first, at)
+    assert store.read(store.snapshots("x")[0])["a"].item() == 1
+
+
+def test_snapshot_ignores_row_order_and_column_type(tmp_path):
+    store = Store(tmp_path)
+    df = pd.DataFrame({"a": pd.Series([1, 2], dtype=object), "b": ["x", None]})
+    at = pd.Timestamp("2026-12-24 13:00", tz="UTC")
+    assert store.add_snapshot("x", df, at)
+    assert not store.add_snapshot("x", df.iloc[::-1], at + pd.Timedelta(hours=1))
+    assert store.add_snapshot("x", df.assign(a=[2, 1]), at + pd.Timedelta(hours=2))
+
+
+def test_box_scores_add_up_to_team_points(store):
+    # The fake team feed has points only, so give it the other columns too.
+    for season in required_seasons(TODAY):
+        full = fake_logs(season).assign(**{s.upper(): 1 for s in BOX_SCORE_STATS if s != "pts"})
+        store.add_snapshot(
+            f"bronze/team_game_logs/{season}", full, pd.Timestamp.now(tz="UTC")
+        )
+    steps.ingest_players(store, TODAY, fake_players)
+    counts = steps.build_box_scores(store, TODAY)
+    assert counts == {"team": 160 * 7, "player": 320 * 7}
+    keys = ["game_id", "team_id"]
+    team = store.read("silver/team_box_scores").set_index(keys)["pts"].sort_index()
+    players = store.read("silver/player_box_scores").groupby(keys)["pts"].sum()
+    assert (team == players).all()
 
 
 def test_predictions_are_probabilities_for_every_candidate(store):
@@ -94,7 +144,9 @@ def test_predictions_are_probabilities_for_every_candidate(store):
 def test_started_games_keep_their_original_prediction(trained):
     first = steps.score(trained, TODAY)
     assert set(first["game_id"]) == {"N1", "N2", "N3"}
-    trained.write("bronze/schedule", fake_schedule(TODAY, statuses=(3, 2, 1)))
+    trained.add_snapshot(
+        "bronze/schedule", fake_schedule(TODAY, statuses=(3, 2, 1)), pd.Timestamp.now(tz="UTC")
+    )
     steps.score(trained, TODAY, now=pd.Timestamp("2027-01-01", tz="UTC"))
     saved = trained.read("gold/predictions").set_index("game_id")
     assert saved.index.is_unique

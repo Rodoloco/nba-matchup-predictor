@@ -11,65 +11,87 @@ from src.modeling.evaluate import evaluate_predictions
 from src.modeling.state import build_scoring_frame
 from src.pipeline.models import load_model, predict_home_win
 from src.pipeline.seasons import required_seasons
-from src.pipeline.storage import Store
+from src.pipeline.storage import FETCHED_AT, Store
 from src.quality.checks import (
     DataQualityError,
     assert_min_row_count,
     assert_no_nulls,
     assert_unique_key,
 )
-from src.transform.clean import clean_team_game_logs, clean_upcoming_games
+from src.transform.clean import clean_box_scores, clean_team_game_logs, clean_upcoming_games
 
 NOT_STARTED = 1  # GAME_STATUS_ID: 1 scheduled, 2 live, 3 final
 
 
-def _bronze_season(season: str) -> str:
-    return f"bronze/team_game_logs/{season}"
+def _utc_now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+def _ingest_seasons(store: Store, dataset: str, fetch, today: date, max_drop: float) -> None:
+    """Snapshot the current season. Earlier seasons are downloaded only if
+    missing, so the first run is the backfill. A response that lost more than
+    max_drop of its rows is rejected as incomplete."""
+    seasons = required_seasons(today)
+    for season in seasons:
+        name = f"bronze/{dataset}/{season}"
+        is_current = season == seasons[-1]
+        latest = store.latest(name)
+        if latest is not None and not is_current:
+            continue
+        logs = fetch(season)
+        if logs.empty:
+            if is_current and latest is None:
+                print(f"{dataset} {season}: no games yet")
+                continue
+            raise DataQualityError(f"{dataset} {season}: the API returned no games")
+        if latest is not None and len(logs) < len(latest) * (1 - max_drop):
+            raise DataQualityError(
+                f"{dataset} {season}: {len(logs)} rows, but {len(latest)} already stored"
+            )
+        saved = store.add_snapshot(name, logs, _utc_now())
+        print(f"{dataset} {season}: {len(logs)} rows{'' if saved else ', unchanged'}")
 
 
 def ingest(store: Store, today: date, fetch_logs=None, fetch_schedule=None) -> None:
-    """Download the current season and the next week's schedule. Earlier
-    seasons are downloaded only if missing, so the first run is the backfill."""
+    """Download team results and the next week's schedule."""
     if fetch_logs is None or fetch_schedule is None:
         from src.ingestion.extract import extract_team_game_logs, extract_upcoming_games
 
         fetch_logs = fetch_logs or extract_team_game_logs
         fetch_schedule = fetch_schedule or extract_upcoming_games
 
-    seasons = required_seasons(today)
-    for season in seasons:
-        name = _bronze_season(season)
-        is_current = season == seasons[-1]
-        if store.has(name) and not is_current:
-            continue
-        logs = fetch_logs(season)
-        if logs.empty:
-            if is_current and not store.has(name):
-                print(f"{season}: no games yet")
-                continue
-            raise DataQualityError(f"{season}: the API returned no games")
-        if store.has(name) and len(logs) < len(store.read(name)):
-            raise DataQualityError(f"{season}: fewer rows than already stored; keeping old file")
-        store.write(name, logs)
-        print(f"{season}: {len(logs)} team-game rows")
-
-    schedule = fetch_schedule(start_date=today)
-    store.write("bronze/schedule", schedule)
+    _ingest_seasons(store, "team_game_logs", fetch_logs, today, max_drop=0)
+    store.add_snapshot("bronze/schedule", fetch_schedule(start_date=today), _utc_now())
 
 
-def build_silver(store: Store, today: date) -> pd.DataFrame:
-    raw = pd.concat(
-        [store.read(_bronze_season(s)) for s in required_seasons(today)
-         if store.has(_bronze_season(s))],
-        ignore_index=True,
-    )
-    raw = raw[raw["WL"].notna()]  # games still in progress have no result
-    teams = (
+def ingest_players(store: Store, today: date, fetch_players=None) -> None:
+    """Download player box scores. Corrections can remove the odd row, so a
+    1% drop is allowed."""
+    if fetch_players is None:
+        from src.ingestion.extract import extract_player_game_logs
+
+        fetch_players = extract_player_game_logs
+    _ingest_seasons(store, "player_game_logs", fetch_players, today, max_drop=0.01)
+
+
+def _finished_games(store: Store, dataset: str, today: date) -> pd.DataFrame:
+    """The latest snapshot of every season, without games still in progress."""
+    latest = [store.latest(f"bronze/{dataset}/{s}") for s in required_seasons(today)]
+    raw = pd.concat([df for df in latest if df is not None], ignore_index=True)
+    return raw[raw["WL"].notna()].drop(columns=FETCHED_AT)
+
+
+def _teams(raw: pd.DataFrame) -> pd.DataFrame:
+    return (
         raw[["TEAM_ABBREVIATION", "TEAM_ID"]]
         .drop_duplicates()
         .set_axis(["abbreviation", "id"], axis=1)
     )
-    logs = clean_team_game_logs(raw, teams)
+
+
+def build_silver(store: Store, today: date) -> pd.DataFrame:
+    raw = _finished_games(store, "team_game_logs", today)
+    logs = clean_team_game_logs(raw, _teams(raw))
     logs["game_date"] = pd.to_datetime(logs["game_date"])
 
     table = "silver/team_game_logs"
@@ -80,12 +102,27 @@ def build_silver(store: Store, today: date) -> pd.DataFrame:
     return logs
 
 
+def build_box_scores(store: Store, today: date) -> dict[str, int]:
+    """Full stat lines for teams and players. Used for recaps, not predictions."""
+    counts = {}
+    for level, key in (("team", "team_id"), ("player", "player_id")):
+        raw = _finished_games(store, f"{level}_game_logs", today)
+        box = clean_box_scores(raw, _teams(raw), key)
+        table = f"silver/{level}_box_scores"
+        assert_min_row_count(box, 1, table)
+        assert_no_nulls(box, ["game_id", key, "team_id", "game_date", "pts"], table)
+        assert_unique_key(box, ["game_id", key], table)
+        store.write(table, box)
+        counts[level] = len(box)
+    return counts
+
+
 def score(store: Store, today: date, now: pd.Timestamp | None = None) -> pd.DataFrame:
     """Predict games that haven't started. One row per game per day is kept,
     and rows for started games are never touched, so accuracy can be measured
     on what was really predicted beforehand."""
-    schedule = store.read("bronze/schedule")
-    if schedule.empty:
+    schedule = store.latest("bronze/schedule")
+    if schedule is None or schedule.empty:
         print("No games scheduled in the next week")
         return pd.DataFrame()
     games = clean_upcoming_games(schedule)

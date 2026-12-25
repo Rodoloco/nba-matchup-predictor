@@ -26,7 +26,7 @@ flowchart LR
 ## Status
 
 - Built and tested against live NBA data, from the 2020-21 season onward.
-- 56 automated tests pass.
+- 59 automated tests pass.
 - Next: build the image on the home server and schedule it. The Docker image
   and the upload to a real S3 bucket have not been run yet.
 
@@ -46,10 +46,12 @@ Each weekly retrain compares them again.
 
 ## Design decisions
 
-- **Safe to re-run.** Files are replaced whole and predictions are keyed by
+- **Safe to re-run.** Cleaned files are replaced whole and predictions are keyed by
   game and day, so a second run never creates duplicates.
 - **Backfill once, then refresh.** Past seasons download only if missing. The
   current season is worked out from the date and refreshed every run.
+- **Keep every download.** Each one is a timestamped file that is never
+  overwritten, so what was known at any moment can be rebuilt.
 - **Fail before saving bad data.** A run stops if the API returns fewer games
   than are already stored, or if keys are missing or duplicated.
 - **No peeking ahead.** Features use only earlier games. Tests check this, and

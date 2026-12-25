@@ -152,6 +152,32 @@ def clean_player_game_logs(bronze_player_game_logs: pd.DataFrame) -> pd.DataFram
     return _dedupe_latest(df[cols], keys)
 
 
+BOX_SCORE_STATS = [
+    "min", "pts", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb",
+    "reb", "ast", "stl", "blk", "tov", "pf", "plus_minus",
+]
+
+
+def clean_box_scores(raw: pd.DataFrame, teams: pd.DataFrame, key: str) -> pd.DataFrame:
+    """Full stat lines, one row per game per `key` (team_id or player_id).
+    Percentages are left out: they can be worked out from makes and attempts,
+    and can't be averaged correctly."""
+    df = raw.rename(columns=str.lower)
+    abbr_to_id = dict(zip(teams["abbreviation"], teams["id"], strict=True))
+    matchup = df["matchup"].map(_parse_matchup)
+    df["is_home"] = matchup.map(lambda m: m[0])
+    df["opponent_id"] = matchup.map(lambda m: abbr_to_id[m[1]]).astype("int64")
+    df["game_date"] = pd.to_datetime(df["game_date"])
+    df["season"] = df["season_id"].map(_season_from_season_id)
+    df["win"] = df["wl"] == "W"
+    df[BOX_SCORE_STATS] = df[BOX_SCORE_STATS].astype("Int64")
+
+    names = ["player_id", "player_name"] if key == "player_id" else []
+    cols = ["game_id", *names, "team_id", "opponent_id", "season", "game_date",
+            "is_home", "win", *BOX_SCORE_STATS]
+    return df[cols].reset_index(drop=True)
+
+
 def clean_upcoming_games(bronze_upcoming_games: pd.DataFrame) -> pd.DataFrame:
     """Scheduled-but-not-yet-played games, feeding the batch inference job
     (Phase 6). Same schedule can be re-fetched on consecutive days as the

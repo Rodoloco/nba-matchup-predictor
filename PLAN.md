@@ -18,8 +18,8 @@
 > **Kept:** the bronze, silver and gold layers, the feature set, the leakage
 > rule, the data quality checks, and safe re-runs.
 >
-> **Next:** dated snapshots of each download, player box scores, and outside
-> signals such as injuries, each stored with the time it was seen.
+> **Next:** outside signals such as injuries, each stored with the time it was
+> seen.
 
 **Extends:** [GoSpursGo](https://github.com/Rodoloco/GoSpursGo) (existing Spurs-only ETL + Streamlit dashboard)
 **Goal:** League-wide (30-team) data pipeline + ML model that predicts the winner of NBA matchups this season, built on Databricks (AWS), as a portfolio piece and hands-on Databricks learning project.

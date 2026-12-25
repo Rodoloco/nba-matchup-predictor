@@ -66,8 +66,9 @@ West Coast games finish and before the first tip-off (as early as noon Eastern).
 
 | Path | Contents |
 |---|---|
-| `bronze/` | API downloads, one file per season, plus the schedule |
+| `bronze/` | Every API download as its own UTC-timestamped file, never overwritten |
 | `silver/team_game_logs.parquet` | Cleaned games |
+| `silver/team_box_scores.parquet`, `silver/player_box_scores.parquet` | Full stat lines for recaps |
 | `gold/predictions.parquet` | One prediction per game per day |
 | `gold/prediction_results.parquet` | Last prediction before each game, with the result |
 | `models/current.joblib` | Model in use |
