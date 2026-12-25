@@ -9,6 +9,8 @@
 # are duplicated across both rather than shared -- each job re-derives the
 # freshest data it needs before doing its own thing with it.
 #
+# The workspace comes from your Databricks CLI profile or DATABRICKS_HOST.
+#
 # Uses serverless compute (workspace default). Libraries specified via
 # job-level environments block (required for serverless tasks).
 
@@ -18,21 +20,19 @@ bundle:
 variables:
   catalog:
     description: Unity Catalog catalog name for this environment
+  alert_email:
+    description: Address for failure alerts; set BUNDLE_VAR_alert_email
 
 targets:
   dev:
     mode: development
     variables:
       catalog: nba_dev
-    workspace:
-      host: https://dbc-d3edcf27-f89d.cloud.databricks.com
 
   prod:
     mode: production
     variables:
       catalog: nba_prod
-    workspace:
-      host: https://dbc-d3edcf27-f89d.cloud.databricks.com
 
 resources:
   jobs:
@@ -99,7 +99,7 @@ resources:
 
       email_notifications:
         on_failure:
-          - rodolfo.lopez3@gmail.com
+          - ${var.alert_email}
 
     nba_weekly_retrain:
       name: nba-matchup-predictor-weekly-retrain
@@ -177,4 +177,4 @@ resources:
 
       email_notifications:
         on_failure:
-          - rodolfo.lopez3@gmail.com
+          - ${var.alert_email}
