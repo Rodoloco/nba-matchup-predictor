@@ -103,13 +103,21 @@ def _add_h2h_win_pct(df: pd.DataFrame) -> pd.DataFrame:
 def _elo_walk(df: pd.DataFrame) -> tuple[dict[tuple, float], dict[int, float]]:
     """Sequential Elo update in chronological game order across the whole
     league. Returns (pre_game_rating by (game_id, team_id), final ratings
-    by team_id after the last game in df) -- the same walk, two views."""
-    home_games = df[df["is_home"]].sort_values(["game_date", "game_id"])
+    by team_id after the last game in df) -- the same walk, two views.
+
+    Neutral-site games (NBA Cup, overseas) list both teams as away, so they
+    have no is_home row. One side is picked to drive the update and no home
+    advantage is applied."""
+    one_row_per_game = (
+        df.sort_values(["is_home", "team_id"], ascending=[False, True])
+        .drop_duplicates(subset="game_id", keep="first")
+        .sort_values(["game_date", "game_id"])
+    )
 
     ratings: dict[int, float] = {}
     pre_game_rating: dict[tuple, float] = {}
 
-    for row in home_games.itertuples():
+    for row in one_row_per_game.itertuples():
         home_id, away_id = row.team_id, row.opponent_id
         home_elo = ratings.get(home_id, ELO_BASE_RATING)
         away_elo = ratings.get(away_id, ELO_BASE_RATING)
@@ -117,8 +125,9 @@ def _elo_walk(df: pd.DataFrame) -> tuple[dict[tuple, float], dict[int, float]]:
         pre_game_rating[(row.game_id, home_id)] = home_elo
         pre_game_rating[(row.game_id, away_id)] = away_elo
 
+        advantage = ELO_HOME_ADVANTAGE if row.is_home else 0.0
         expected_home = 1.0 / (
-            1.0 + 10 ** (-((home_elo + ELO_HOME_ADVANTAGE) - away_elo) / 400.0)
+            1.0 + 10 ** (-((home_elo + advantage) - away_elo) / 400.0)
         )
         actual_home = 1.0 if row.win else 0.0
 

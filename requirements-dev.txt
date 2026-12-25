@@ -10,3 +10,5 @@ mlflow-skinny
 pyyaml
 pytest
 ruff
+pyarrow
+nba_api
