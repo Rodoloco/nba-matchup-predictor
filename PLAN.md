@@ -1,5 +1,26 @@
 # NBA Matchup Predictor — Project Plan
 
+> **Update, December 2026: the project moved off Databricks.** It now runs as a
+> Docker container on a home Linux server, stores Parquet files, and can copy
+> them to S3. The rest of this document is the original Databricks plan, kept
+> as a record of the design. See [README.md](./README.md) for the current
+> version and [SERVER.md](./SERVER.md) for setup.
+>
+> | Original plan | Now |
+> |---|---|
+> | Databricks serverless jobs | Docker container started by cron |
+> | Delta tables in Unity Catalog | Parquet files, with an optional S3 copy |
+> | MLflow tracking and registry | Saved model files with their scores |
+> | Train on N-3 to N-1, validate and test within season N | Choose on the last completed season, test on the current one |
+> | XGBoost as the main model | Logistic regression and XGBoost compared weekly |
+> | One hardcoded season | Season worked out from the date, with automatic backfill |
+>
+> **Kept:** the bronze, silver and gold layers, the feature set, the leakage
+> rule, the data quality checks, and safe re-runs.
+>
+> **Next:** dated snapshots of each download, player box scores, and outside
+> signals such as injuries, each stored with the time it was seen.
+
 **Extends:** [GoSpursGo](https://github.com/Rodoloco/GoSpursGo) (existing Spurs-only ETL + Streamlit dashboard)
 **Goal:** League-wide (30-team) data pipeline + ML model that predicts the winner of NBA matchups this season, built on Databricks (AWS), as a portfolio piece and hands-on Databricks learning project.
 **Budget target:** < $100/month

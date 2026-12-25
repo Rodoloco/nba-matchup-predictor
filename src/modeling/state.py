@@ -65,6 +65,14 @@ def h2h_win_pct_as_of_now(
     return matchups["win"].mean() if len(matchups) else np.nan
 
 
+def _previous_game_date(schedule: pd.DataFrame, team_id: int, game_date, last_played):
+    """The team's latest game before game_date, counting scheduled games as
+    well as played ones: a game five days out usually has others before it."""
+    is_team = (schedule["home_team_id"] == team_id) | (schedule["away_team_id"] == team_id)
+    earlier = schedule.loc[is_team & (schedule["game_date"] < game_date), "game_date"]
+    return max([last_played, *earlier])
+
+
 def build_scoring_frame(
     upcoming_games: pd.DataFrame, team_game_logs: pd.DataFrame
 ) -> pd.DataFrame:
@@ -83,8 +91,18 @@ def build_scoring_frame(
         home = form.loc[game.home_team_id]
         away = form.loc[game.away_team_id]
 
-        home_rest = (game.game_date - home["last_game_date"]).days
-        away_rest = (game.game_date - away["last_game_date"]).days
+        home_rest = (
+            game.game_date
+            - _previous_game_date(
+                upcoming_games, game.home_team_id, game.game_date, home["last_game_date"]
+            )
+        ).days
+        away_rest = (
+            game.game_date
+            - _previous_game_date(
+                upcoming_games, game.away_team_id, game.game_date, away["last_game_date"]
+            )
+        ).days
 
         row = {
             "game_id": game.game_id,

@@ -1,0 +1,74 @@
+# Running on the home server
+
+A container starts, does one run and exits. Cron starts it. Working files stay
+in `~/nba-data`; S3 gets a copy. Nothing listens on a port.
+
+## 1. Install
+
+```bash
+git clone https://github.com/Rodoloco/nba-matchup-predictor ~/nba-matchup-predictor
+cd ~/nba-matchup-predictor
+docker build -t nba-predictor .
+mkdir -p ~/nba-data
+install -m 600 /dev/null ~/.nba.env
+```
+
+The container runs as user 1000. If `id -u` prints something else, change
+`USER` in the Dockerfile before building.
+
+## 2. S3 (optional, can be added later)
+
+Create a new private bucket with versioning on, and a new IAM user with only
+this policy. Don't reuse the backup bucket or key.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::YOUR-BUCKET/*"}
+  ]
+}
+```
+
+Files are replaced daily, so add a lifecycle rule that expires noncurrent
+versions after 30 days. Then edit `~/.nba.env` yourself:
+
+```
+NBA_S3_BUCKET=YOUR-BUCKET
+AWS_DEFAULT_REGION=us-east-1
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+NBA_FAILURE_WEBHOOK=...
+```
+
+`NBA_FAILURE_WEBHOOK` is optional: a Home Assistant webhook automation URL,
+which receives `{"message": "..."}` when a run fails. Leave out unused lines.
+
+## 3. First run
+
+Downloads every season and trains the first model:
+
+```bash
+docker run --rm --env-file ~/.nba.env -v ~/nba-data:/data nba-predictor retrain
+```
+
+## 4. Schedule
+
+`crontab -e`, with times in the server's timezone. Run daily after the last
+West Coast games finish and before the first tip-off (as early as noon Eastern).
+
+```
+0 8 * * 1-6 docker run --rm --env-file $HOME/.nba.env -v $HOME/nba-data:/data nba-predictor daily >> $HOME/nba-data/run.log 2>&1
+0 8 * * 0 docker run --rm --env-file $HOME/.nba.env -v $HOME/nba-data:/data nba-predictor retrain >> $HOME/nba-data/run.log 2>&1
+```
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `bronze/` | API downloads, one file per season, plus the schedule |
+| `silver/team_game_logs.parquet` | Cleaned games |
+| `gold/predictions.parquet` | One prediction per game per day |
+| `gold/prediction_results.parquet` | Last prediction before each game, with the result |
+| `models/current.joblib` | Model in use |
+| `models/history/` | Every trained model and its scores |

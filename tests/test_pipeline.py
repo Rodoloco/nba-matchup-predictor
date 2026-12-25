@@ -1,0 +1,174 @@
+"""End-to-end tests for the home-server pipeline, with a fake API and S3."""
+
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.features.engineer import ELO_BASE_RATING, _elo_walk, build_matchup_features
+from src.modeling.dataset import FEATURE_COLUMNS
+from src.modeling.state import build_scoring_frame
+from src.pipeline import cli, models, steps
+from src.pipeline.seasons import current_season_start_year, required_seasons
+from src.pipeline.storage import Store, sync_to_s3
+from src.quality.checks import DataQualityError
+
+TODAY = date(2026, 12, 24)
+TEAMS = {1: "AAA", 2: "BBB", 3: "CCC", 4: "DDD"}
+
+
+def fake_logs(season: str) -> pd.DataFrame:
+    year = int(season[:4])
+    rng = np.random.default_rng(year)
+    rows = []
+    for day in range(40):
+        order = rng.permutation(list(TEAMS))
+        for n, (home, away) in enumerate([order[:2], order[2:]]):
+            points = {home: 105 + 3 * (4 - home), away: 102 + 3 * (4 - away)}
+            points = {t: int(p + rng.integers(-12, 13)) for t, p in points.items()}
+            if points[home] == points[away]:
+                points[home] += 1
+            for team, other, sep in [(home, away, "vs."), (away, home, "@")]:
+                rows.append({
+                    "SEASON_ID": f"2{year}", "TEAM_ID": team, "TEAM_ABBREVIATION": TEAMS[team],
+                    "GAME_ID": f"{year}{day:03d}{n}",
+                    "GAME_DATE": str(date(year, 10, 25) + pd.Timedelta(days=day)),
+                    "MATCHUP": f"{TEAMS[team]} {sep} {TEAMS[other]}",
+                    "WL": "W" if points[team] > points[other] else "L", "PTS": points[team],
+                })
+    return pd.DataFrame(rows)
+
+
+def fake_schedule(start_date, statuses=(1, 1, 1)) -> pd.DataFrame:
+    games = [("N1", 0, 1, 2), ("N2", 0, 3, 4), ("N3", 1, 1, 3)]
+    rows = [
+        {"GAME_ID": g, "GAME_DATE_EST": f"{start_date + pd.Timedelta(days=d)}T00:00:00",
+         "HOME_TEAM_ID": h, "VISITOR_TEAM_ID": a, "GAME_STATUS_ID": s}
+        for (g, d, h, a), s in zip(games, statuses, strict=True)
+    ]
+    return pd.DataFrame(rows + rows[:1])  # the real API repeats rows
+
+
+@pytest.fixture
+def store(tmp_path):
+    store = Store(tmp_path)
+    steps.ingest(store, TODAY, fake_logs, fake_schedule)
+    steps.build_silver(store, TODAY)
+    return store
+
+
+@pytest.fixture
+def trained(store):
+    models.train(store, models.build_gold(store), 2026, "v1")
+    return store
+
+
+def test_season_rolls_over_in_october():
+    assert current_season_start_year(date(2026, 9, 30)) == 2025
+    assert current_season_start_year(date(2026, 10, 1)) == 2026
+    assert required_seasons(TODAY)[0] == "2020-21"
+    assert required_seasons(TODAY)[-1] == "2026-27"
+
+
+def test_ingest_only_refetches_current_season(store):
+    fetched = []
+    steps.ingest(store, TODAY, lambda s: fetched.append(s) or fake_logs(s), fake_schedule)
+    assert fetched == ["2026-27"]
+
+
+def test_ingest_rejects_a_truncated_response(store):
+    with pytest.raises(DataQualityError):
+        steps.ingest(store, TODAY, lambda s: fake_logs(s).head(4), fake_schedule)
+    assert len(store.read("bronze/team_game_logs/2026-27")) == 160
+
+
+def test_predictions_are_probabilities_for_every_candidate(store):
+    frame = models.build_gold(store)
+    for name in models.CANDIDATES:
+        p = models.predict_home_win(models._fit(name, frame), frame)
+        assert ((p > 0) & (p < 1)).all()
+        assert len(np.unique(p)) > 10
+
+
+def test_started_games_keep_their_original_prediction(trained):
+    first = steps.score(trained, TODAY)
+    assert set(first["game_id"]) == {"N1", "N2", "N3"}
+    trained.write("bronze/schedule", fake_schedule(TODAY, statuses=(3, 2, 1)))
+    steps.score(trained, TODAY, now=pd.Timestamp("2027-01-01", tz="UTC"))
+    saved = trained.read("gold/predictions").set_index("game_id")
+    assert saved.index.is_unique
+    before = first.set_index("game_id")["scored_at"]
+    assert saved.loc["N1", "scored_at"] == before["N1"]
+    assert saved.loc["N2", "scored_at"] == before["N2"]
+    assert saved.loc["N3", "scored_at"] != before["N3"]
+
+
+def test_track_record_grades_finished_games(trained):
+    steps.score(trained, TODAY)
+    assert steps.track_accuracy(trained) is None
+    logs = trained.read("silver/team_game_logs")
+    result = logs.head(1).assign(game_id="N1", team_id=1, win=True)
+    trained.write("silver/team_game_logs", pd.concat([logs, result]))
+    assert steps.track_accuracy(trained)["games"] == 1
+
+
+def test_rest_days_count_scheduled_games_in_between(store):
+    games = pd.DataFrame({
+        "game_id": ["N1", "N3"], "game_date": pd.to_datetime(["2026-12-24", "2026-12-25"]),
+        "home_team_id": [1, 1], "away_team_id": [2, 3],
+    })
+    frame = build_scoring_frame(games, store.read("silver/team_game_logs")).set_index("game_id")
+    assert frame.loc["N3", "home_rest_days"] == 1
+    assert bool(frame.loc["N3", "home_is_back_to_back"])
+
+
+def test_scoring_features_match_training_features(store):
+    """The same game must get the same features from both code paths."""
+    logs = store.read("silver/team_game_logs")
+    day = logs["game_date"].max()
+    games = logs[(logs["game_date"] == day) & logs["is_home"]]
+    games = games.rename(columns={"team_id": "home_team_id", "opponent_id": "away_team_id"})
+    scoring = build_scoring_frame(games, logs[logs["game_date"] < day]).set_index("game_id")
+    training = build_matchup_features(logs).set_index(["game_id", "team_id"])
+    for game_id, row in scoring.iterrows():
+        for side in ("home", "away"):
+            expected = training.loc[(game_id, row[f"{side}_team_id"])]
+            for col in FEATURE_COLUMNS:
+                assert float(row[f"{side}_{col}"]) == pytest.approx(float(expected[col])), col
+
+
+def test_neutral_site_game_has_no_home_advantage():
+    game = pd.DataFrame({
+        "game_id": ["G", "G"], "team_id": [1, 2], "opponent_id": [2, 1],
+        "is_home": [False, False], "win": [True, False],
+        "game_date": pd.to_datetime(["2026-11-07"] * 2),
+    })
+    pre, final = _elo_walk(game)
+    assert pre == {("G", 1): ELO_BASE_RATING, ("G", 2): ELO_BASE_RATING}
+    assert final == {1: 1510.0, 2: 1490.0}
+
+
+def test_s3_sync_uploads_only_changes(tmp_path):
+    class FakeS3:
+        keys = []
+
+        def put_object(self, Bucket, Key, Body):
+            self.keys.append(Key)
+
+    store = Store(tmp_path)
+    store.write_bytes("a/x.txt", b"1")
+    store.write_bytes(".lock", b"")
+    assert sync_to_s3(store, "bucket", "nba", FakeS3()) == ["nba/a/x.txt"]
+    assert sync_to_s3(store, "bucket", "nba", FakeS3()) == []
+    store.write_bytes("a/x.txt", b"2")
+    assert sync_to_s3(store, "bucket", "nba", FakeS3()) == ["nba/a/x.txt"]
+
+
+def test_failed_run_returns_nonzero_and_alerts(tmp_path, monkeypatch):
+    alerts = []
+    monkeypatch.setenv("NBA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "run", lambda *a: 1 / 0)
+    monkeypatch.setattr(cli, "notify_failure", lambda c, e: alerts.append((c, type(e))))
+    assert cli.main(["daily"]) == 1
+    assert alerts == [("daily", ZeroDivisionError)]

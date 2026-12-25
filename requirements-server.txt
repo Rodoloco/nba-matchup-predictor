@@ -1,0 +1,11 @@
+# Pinned for the home server's Docker image. xgboost-cpu is the same library
+# without the large GPU packages.
+nba_api==1.12.0
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==27.0.0
+scikit-learn==1.10.0
+xgboost-cpu==3.5.0
+joblib==1.6.0
+boto3==1.45.8
+tzdata
