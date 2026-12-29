@@ -23,7 +23,7 @@ import urllib.request
 
 import pandas as pd
 
-from src.pipeline import models, publish, steps
+from src.pipeline import injury_trial, models, publish, steps
 from src.pipeline.seasons import current_season_start_year, today_eastern
 from src.pipeline.storage import Store, sync_to_s3
 
@@ -50,6 +50,13 @@ def run(command: str, store: Store) -> None:
     print("Box scores:", json.dumps(steps.build_box_scores(store, today)))
     size = publish.publish(store, os.environ.get("NBA_PUBLIC_BUCKET"))
     print(f"Website file: {size / 1024:.0f} KB")
+
+    # Last and on its own: the trial must never affect the run or the website.
+    try:
+        injury_trial.run(store, today, retrain=command == "retrain")
+    except Exception as exc:
+        traceback.print_exc()
+        notify_failure("injury trial", exc)
 
     if bucket := os.environ.get("NBA_S3_BUCKET"):
         uploaded = sync_to_s3(store, bucket, os.environ.get("NBA_S3_PREFIX", ""))

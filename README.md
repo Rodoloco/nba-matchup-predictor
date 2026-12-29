@@ -28,7 +28,7 @@ flowchart LR
 ## Status
 
 - Built and tested against live NBA data, from the 2020-21 season onward.
-- 72 automated tests pass.
+- 91 automated tests pass.
 - Next: build the image on the home server and schedule it. The Docker image
   and the upload to a real S3 bucket have not been run yet.
 
@@ -45,6 +45,30 @@ choosing it.
 
 Logistic regression beat XGBoost on 2025-26 (log loss 0.601 against 0.615).
 Each weekly retrain compares them again.
+
+## Injury trial
+
+A second model, the live model plus the NBA's official injury report, predicts
+each day's games beside the live one. It is not published: the website file
+never reads it, and if it fails the daily run carries on.
+
+It adds two numbers per team, for minutes and for points: the share of the
+team's usual total that is listed as out, and how much of that is new compared
+with its last 10 games. Every report used, past or present, is the last one
+out by 9 AM Eastern, so training matches what is known at prediction time.
+
+Tested before building it, training only on earlier seasons:
+
+| | Games | Accuracy without | Accuracy with | Log loss without | Log loss with |
+|---|---|---|---|---|---|
+| 2024-25 | 1,210 | 66.5% | 67.3% | 0.610 | 0.600 |
+| 2025-26 | 1,215 | 68.2% | 68.8% | 0.602 | 0.588 |
+| 2026-27 to December 27 | 452 | 63.9% | 65.3% | 0.632 | 0.641 |
+
+These used ESPN box scores, so they differ slightly from the results above.
+The gain in log loss is clear for the two finished seasons and has not shown up
+this season, which is why this is a trial. `run.log` prints the comparison
+after every run as "Injury trial so far".
 
 ## Design decisions
 
@@ -86,6 +110,9 @@ python -m src.pipeline.cli retrain   # first run: backfill, train, predict
 python -m src.pipeline.cli daily     # after that: refresh, predict, grade
 ```
 
+The injury trial also needs `pdftotext` (`poppler-utils` on Debian and Ubuntu,
+`poppler` in Homebrew). The Docker image includes it.
+
 Files go to `./data` unless `NBA_DATA_DIR` is set. See
 [SERVER.md](./SERVER.md) for Docker, cron and S3 setup.
 
@@ -101,9 +128,9 @@ pytest tests/ -q
 | Path | Contents |
 |---|---|
 | `src/pipeline/` | Current pipeline: command line, steps, models, storage, S3 copy, website file |
-| `src/ingestion/` | NBA API calls with rate limiting and retries |
+| `src/ingestion/` | NBA API calls with rate limiting and retries, injury report PDFs |
 | `src/transform/` | Bronze to silver cleaning |
-| `src/features/` | Rolling form, rest days, head-to-head, Elo |
+| `src/features/` | Rolling form, rest days, head-to-head, Elo, injuries |
 | `src/modeling/` | Dataset assembly, evaluation, scoring features |
 | `src/quality/` | Row count, null and uniqueness checks |
 | `tests/` | Tests, including full pipeline runs with a fake API |
