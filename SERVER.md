@@ -70,6 +70,16 @@ West Coast games finish and before the first tip-off (as early as noon Eastern).
 0 8 * * 0 docker run --rm --env-file $HOME/.nba.env -v $HOME/nba-data:/data nba-predictor retrain >> $HOME/nba-data/run.log 2>&1
 ```
 
+### Injury trial
+
+Rebuild the image and the next run starts the trial by itself. That first run
+also downloads about 700 past injury reports, which takes 10 to 20 minutes and
+about 50 MB, after the normal predictions are saved and published. If it is cut
+short, the next run picks up where it stopped. With `NBA_S3_BUCKET` set, the
+reports are copied there too. They are never sent to `NBA_PUBLIC_BUCKET`.
+
+To see how it is doing: `grep "Injury trial so far" ~/nba-data/run.log | tail -1`
+
 ## Files
 
 | Path | Contents |
@@ -80,5 +90,10 @@ West Coast games finish and before the first tip-off (as early as noon Eastern).
 | `gold/predictions.parquet` | One prediction per game per day |
 | `gold/prediction_results.parquet` | Last prediction before each game, with the result |
 | `publish/spurs.json` | The one file the website reads |
+| `bronze/injury_reports/` | Injury trial: one report PDF per game date |
+| `silver/injury_reports.parquet` | Injury trial: every listed player |
+| `gold/injury_trial.parquet` | Injury trial: both models' predictions for the same games |
+| `gold/injury_trial_results.parquet` | Injury trial: the same, with who won |
+| `models/injury_trial.joblib` | Injury trial: model in use |
 | `models/current.joblib` | Model in use |
 | `models/history/` | Every trained model and its scores |
